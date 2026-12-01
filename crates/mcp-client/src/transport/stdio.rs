@@ -90,7 +90,8 @@ impl McpClientTransport for StdioTransport {
             Ok(Ok(0)) => {
                 error!("Subprocess closed stdout");
                 *self.connected.lock().await = false;
-                Err(ClientError::Connection("Subprocess closed".to_string()))
+                // Not Connection: the request was already written
+                Err(ClientError::Transport("Subprocess closed".to_string()))
             }
             Ok(Ok(_)) => {
                 let response = response.trim().to_string();

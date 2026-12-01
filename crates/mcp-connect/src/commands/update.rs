@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/dreygur/mcp-connect/releases/latest";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHECK_INTERVAL_SECS: u64 = 86400; // 24 hours
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Deserialize)]
 struct Release {
@@ -35,7 +36,8 @@ impl Default for UpdateState {
     fn default() -> Self {
         Self {
             last_check: 0,
-            auto_update: true, // enabled by default
+            // Replacing the binary is the user's call: `update --auto true`
+            auto_update: false,
         }
     }
 }
@@ -108,6 +110,7 @@ fn version_gt(a: &str, b: &str) -> bool {
 async fn fetch_latest_version(client: &Client) -> Result<Option<(String, Release)>> {
     let release: Release = client
         .get(GITHUB_RELEASES_API)
+        .timeout(CHECK_TIMEOUT)
         .send()
         .await?
         .json()
