@@ -89,7 +89,8 @@ impl McpClientTransport for TcpTransport {
             Ok(Ok(0)) => {
                 error!("Connection closed by server");
                 *self.connected.lock().await = false;
-                Err(ClientError::Connection("Connection closed".to_string()))
+                // Not Connection: the request was already written
+                Err(ClientError::Transport("Connection closed".to_string()))
             }
             Ok(Ok(_)) => {
                 let response = response.trim().to_string();

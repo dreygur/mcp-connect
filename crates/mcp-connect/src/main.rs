@@ -368,6 +368,18 @@ fn setup_logging(debug: bool, log_level: Option<String>) -> Result<()> {
     Ok(())
 }
 
+/// Commands whose stdout is the MCP stream. An update check there delays
+/// the handshake, and a finished update exits the server under the IDE.
+fn serves_stdio(cli: &Cli) -> bool {
+    if cli.url.is_some() {
+        return true;
+    }
+    matches!(
+        cli.command,
+        Some(Commands::Proxy { .. } | Commands::LoadBalance { .. } | Commands::Serve)
+    )
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -375,7 +387,7 @@ async fn main() -> Result<()> {
     setup_logging(cli.debug, cli.log_level.clone())?;
 
     // Daily auto-update check (if enabled)
-    if commands::update::check_and_auto_update().await {
+    if !serves_stdio(&cli) && commands::update::check_and_auto_update().await {
         // Update was performed, user should restart
         return Ok(());
     }
@@ -537,4 +549,19 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_no_update_check_on_stdio() {
+        let stdio = |args: &[&str]| serves_stdio(&Cli::parse_from(args));
+
+        assert!(stdio(&["mcp-connect", "https://example.com/mcp"]));
+        assert!(stdio(&["mcp-connect", "proxy", "--endpoint", "https://example.com/mcp"]));
+        assert!(stdio(&["mcp-connect", "serve"]));
+        assert!(!stdio(&["mcp-connect", "config", "list"]));
+    }
 }
