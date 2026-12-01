@@ -1350,19 +1350,15 @@ dependencies = [
  "md5",
  "oauth2",
  "open",
- "rand 0.10.4",
  "reqwest 0.13.5",
  "rmcp",
  "serde",
  "serde_json",
- "sha2 0.11.1",
  "sse-stream",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "url",
- "urlencoding",
- "uuid",
 ]
 
 [[package]]
@@ -1393,7 +1389,6 @@ dependencies = [
  "mcp-config",
  "mcp-proxy",
  "mcp-registry",
- "mcp-server",
  "mcp-types",
  "open",
  "reqwest 0.13.5",
@@ -1418,10 +1413,8 @@ dependencies = [
  "async-trait",
  "futures",
  "mcp-client",
- "mcp-server",
  "mcp-types",
  "oauth2",
- "reqwest 0.13.5",
  "rmcp",
  "serde",
  "serde_json",
@@ -1447,32 +1440,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "mcp-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "clap",
- "mcp-types",
- "oauth2",
- "rmcp",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
- "urlencoding",
- "uuid",
-]
-
-[[package]]
 name = "mcp-types"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "rmcp",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

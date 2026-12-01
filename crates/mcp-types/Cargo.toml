@@ -9,5 +9,4 @@ authors = ["Rakibul Yeasin <ryeasin03@gmail.com>"]
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-rmcp = { workspace = true }
 async-trait = { workspace = true }

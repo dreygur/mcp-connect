@@ -1,7 +1,6 @@
 //! Reads token files written before the switch to rmcp's OAuth.
 //!
-//! Kept separate from `oauth_discovery.rs`, which is deleted once nothing
-//! calls it; the old format must stay readable after that.
+//! The code that wrote them is gone; the old format must stay readable.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -11,10 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const LEGACY_EXTENSION: &str = "json";
 /// Placeholder the old `proxy` stored when it had no real client id.
 const PLACEHOLDER_CLIENT_ID: &str = "dynamic";
-/// The redirect every old sign in used (`oauth_discovery.rs:509`).
+/// The redirect every old sign in used.
 pub const LEGACY_REDIRECT_URI: &str = "http://localhost:8085/callback";
 
-/// The old file's shape (`CachedTokenData` in `oauth_discovery.rs`).
+/// The old file's shape (`CachedTokenData` in the removed `OAuthDiscovery`).
 #[derive(Deserialize)]
 struct LegacyToken {
     access_token: String,
