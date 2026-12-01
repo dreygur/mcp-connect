@@ -21,6 +21,38 @@ fn env_var_regex() -> &'static Regex {
     })
 }
 
+fn expand_with(re: &Regex, input: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut result = input.to_string();
+
+    for captures in re.captures_iter(input) {
+        let var_name = &captures[1];
+        let placeholder = &captures[0];
+
+        match lookup(var_name) {
+            Some(value) => {
+                debug!("Substituting ${{{}}}", var_name);
+                result = result.replace(placeholder, &value);
+            }
+            None => {
+                warn!("Environment variable not found: {}", var_name);
+                // Keep the placeholder if variable not found
+            }
+        }
+    }
+
+    result
+}
+
+/// Replaces `${VAR}` using `lookup`; an unknown variable stays as written, with a warning.
+pub fn expand_env_vars_with(input: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    expand_with(env_var_regex(), input, lookup)
+}
+
+/// Replaces `${VAR}` from the process environment, as `mcp-remote` does for headers.
+pub fn expand_env_vars(input: &str) -> String {
+    expand_env_vars_with(input, |name| std::env::var(name).ok())
+}
+
 /// Default configuration file name
 pub const DEFAULT_CONFIG_FILE: &str = ".mcp-connect.json";
 
@@ -174,25 +206,7 @@ impl ConfigManager {
 
     /// Substitute environment variables in a single string.
     fn substitute_string(&self, re: &Regex, input: &str) -> Result<String> {
-        let mut result = input.to_string();
-
-        for captures in re.captures_iter(input) {
-            let var_name = &captures[1];
-            let placeholder = &captures[0];
-
-            match self.env_vars.get(var_name) {
-                Some(value) => {
-                    debug!("Substituting ${{{}}}", var_name);
-                    result = result.replace(placeholder, value);
-                }
-                None => {
-                    warn!("Environment variable not found: {}", var_name);
-                    // Keep the placeholder if variable not found
-                }
-            }
-        }
-
-        Ok(result)
+        Ok(expand_with(re, input, |name| self.env_vars.get(name).cloned()))
     }
 
     /// Validate configuration structure.

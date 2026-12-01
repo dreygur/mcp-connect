@@ -1,26 +1,36 @@
 //! MCP Connect CLI - Bridge local MCP clients to remote MCP servers.
 
+mod args;
 mod commands;
+mod headers;
 #[cfg(test)]
 mod mock_remote;
 #[cfg(test)]
 mod session_tests;
-mod transport;
 
 use anyhow::Result;
+use args::RemoteArgs;
 use clap::{Parser, Subcommand};
-use std::io::{self, Write};
-use tracing::{error, Level};
-use tracing_subscriber::FmtSubscriber;
+use mcp_proxy::log_layer::{ide_log_layer, LogSink};
+use mcp_proxy::relay::ExitReason;
+use tracing::{error, level_filters::LevelFilter};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::Layer;
+
+/// Exit code when the remote is lost; the IDE shows the server as failed.
+const EXIT_REMOTE_LOST: i32 = 1;
+/// Exit code for a removed command.
+const EXIT_REMOVED: i32 = 2;
 
 #[derive(Parser)]
 #[command(name = "mcp-connect")]
 #[command(about = "MCP Connect - Bridge local MCP clients to remote MCP servers")]
 #[command(version = env!("CARGO_PKG_VERSION"))]
 struct Cli {
-    /// Remote server URL for quick connection (e.g., mcp-connect https://server.com/mcp)
-    #[arg(value_name = "URL")]
-    url: Option<String>,
+    /// Remote to relay to, for quick connection (e.g., mcp-connect https://server.com/mcp)
+    #[command(flatten)]
+    remote: RemoteArgs,
 
     /// The subcommand to execute
     #[command(subcommand)]
@@ -33,14 +43,6 @@ struct Cli {
     /// Set the log level (trace, debug, info, warn, error)
     #[arg(long, global = true, help = "Set log level")]
     log_level: Option<String>,
-
-    /// HTTP headers in key:value format (for quick connection)
-    #[arg(long, help = "HTTP headers", value_delimiter = ',')]
-    headers: Option<Vec<String>>,
-
-    /// Authorization token (for quick connection)
-    #[arg(long, help = "Bearer token")]
-    auth_token: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -194,103 +196,29 @@ enum Commands {
         output: Option<String>,
     },
 
-    /// Run as a proxy server (STDIO mode) with auto OAuth detection
+    /// Relay stdio to one remote MCP server
     Proxy {
-        #[arg(long, help = "Primary remote server endpoint")]
-        endpoint: String,
+        #[arg(long, help = "Remote server endpoint (or give it as the URL argument)")]
+        endpoint: Option<String>,
 
-        #[arg(long, help = "Fallback transport types", value_delimiter = ',')]
-        fallbacks: Option<Vec<String>>,
-
-        #[arg(long, help = "Connection timeout in seconds", default_value = "30")]
-        timeout: u64,
-
-        #[arg(long, help = "Retry attempts", default_value = "3")]
-        retry_attempts: u32,
-
-        #[arg(long, help = "Retry delay in milliseconds", default_value = "1000")]
-        retry_delay: u64,
-
-        #[arg(long, help = "HTTP headers in key:value format", value_delimiter = ',')]
-        headers: Option<Vec<String>>,
-
-        #[arg(long, help = "Authorization token (Bearer token)")]
-        auth_token: Option<String>,
-
-        #[arg(long, help = "API key header value")]
-        api_key: Option<String>,
-
-        #[arg(long, help = "Custom User-Agent header")]
-        user_agent: Option<String>,
-
-        #[arg(long, help = "OAuth client ID (for servers requiring OAuth)")]
-        oauth_client_id: Option<String>,
-
-        #[arg(long, help = "OAuth client secret (optional, for confidential clients)")]
-        oauth_client_secret: Option<String>,
-
-        #[arg(long, help = "OAuth redirect port (default: 8085)", default_value = "8085")]
-        oauth_redirect_port: u16,
+        #[command(flatten)]
+        remote: RemoteArgs,
     },
 
-    /// Run with load balancing across multiple endpoints
+    /// Removed: rotating one session across remotes breaks it
+    #[command(hide = true)]
     LoadBalance {
-        #[arg(long, help = "Remote server endpoints", value_delimiter = ',')]
-        endpoints: Vec<String>,
-
-        #[arg(long, help = "Transport type for all endpoints", default_value = "http")]
-        transport: String,
-
-        #[arg(long, help = "Connection timeout in seconds", default_value = "30")]
-        timeout: u64,
-
-        #[arg(long, help = "Retry attempts", default_value = "3")]
-        retry_attempts: u32,
-
-        #[arg(long, help = "Retry delay in milliseconds", default_value = "1000")]
-        retry_delay: u64,
-
-        #[arg(long, help = "HTTP headers in key:value format", value_delimiter = ',')]
-        headers: Option<Vec<String>>,
-
-        #[arg(long, help = "Authorization token (Bearer token)")]
-        auth_token: Option<String>,
-
-        #[arg(long, help = "API key header value")]
-        api_key: Option<String>,
-
-        #[arg(long, help = "Custom User-Agent header")]
-        user_agent: Option<String>,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
 
     /// Test connection to a remote MCP server
     Test {
-        #[arg(long, help = "Remote server endpoint")]
-        endpoint: String,
+        #[arg(long, help = "Remote server endpoint (or give it as the URL argument)")]
+        endpoint: Option<String>,
 
-        #[arg(long, help = "Transport type", default_value = "http")]
-        transport: String,
-
-        #[arg(long, help = "Connection timeout in seconds", default_value = "10")]
-        timeout: u64,
-
-        #[arg(long, help = "HTTP headers in key:value format", value_delimiter = ',')]
-        headers: Option<Vec<String>>,
-
-        #[arg(long, help = "Authorization token (Bearer token)")]
-        auth_token: Option<String>,
-
-        #[arg(long, help = "API key header value")]
-        api_key: Option<String>,
-
-        #[arg(long, help = "Custom User-Agent header")]
-        user_agent: Option<String>,
-    },
-
-    /// Demo MCP server notifications
-    NotificationDemo {
-        #[arg(long, help = "Number of test notifications to send", default_value = "3")]
-        count: u32,
+        #[command(flatten)]
+        remote: RemoteArgs,
     },
 
     /// Pre-authenticate with an OAuth-protected endpoint
@@ -325,53 +253,47 @@ enum Commands {
 }
 
 
-struct ConditionalWriter { debug_mode: bool }
-
-impl ConditionalWriter {
-    fn new(debug_mode: bool) -> Self { Self { debug_mode } }
-}
-
-impl Write for ConditionalWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.debug_mode { io::stderr().write(buf) } else { Ok(buf.len()) }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        if self.debug_mode { io::stderr().flush() } else { Ok(()) }
+/// The MCP level name for `--log-level`, which uses tracing's names.
+fn mcp_level(log_level: &str) -> Result<&'static str> {
+    match log_level {
+        "trace" | "debug" => Ok("debug"),
+        "info" => Ok("info"),
+        "warn" => Ok("warning"),
+        "error" => Ok("error"),
+        other => Err(anyhow::anyhow!("Invalid log level: {other}")),
     }
 }
 
-impl tracing_subscriber::fmt::MakeWriter<'_> for ConditionalWriter {
-    type Writer = Self;
-    fn make_writer(&self) -> Self::Writer { ConditionalWriter::new(self.debug_mode) }
-}
-
-fn setup_logging(debug: bool, log_level: Option<String>) -> Result<()> {
-    let level = match (debug, log_level.as_deref()) {
-        (true, _) => Level::DEBUG,
-        (_, Some("trace")) => Level::TRACE,
-        (_, Some("debug")) => Level::DEBUG,
-        (_, Some("info")) => Level::INFO,
-        (_, Some("warn")) => Level::WARN,
-        (_, Some("error")) => Level::ERROR,
-        (_, Some(l)) => return Err(anyhow::anyhow!("Invalid log level: {}", l)),
-        _ => Level::INFO,
-    };
-
-    let subscriber = FmtSubscriber::builder()
-        .with_max_level(level)
+/// stderr gets warnings, or everything with `--debug`; the IDE gets our logs
+/// through the relay once it allows them. stdout stays the MCP stream.
+fn setup_logging(debug: bool, log_level: Option<String>) -> Result<LogSink> {
+    let stderr_level = if debug { LevelFilter::TRACE } else { LevelFilter::WARN };
+    let stderr = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
         .with_target(false)
-        .with_thread_ids(false)
-        .with_thread_names(false)
-        .with_writer(ConditionalWriter::new(debug))
-        .finish();
-    tracing::subscriber::set_global_default(subscriber)?;
-    Ok(())
+        .with_filter(stderr_level);
+
+    let (ide, log) = ide_log_layer();
+    log.set_level(mcp_level(log_level.as_deref().unwrap_or("info"))?);
+
+    tracing_subscriber::registry().with(stderr).with(ide).try_init()?;
+    Ok(log)
+}
+
+fn exit_code(reason: &ExitReason) -> i32 {
+    match reason {
+        ExitReason::Eof | ExitReason::Signal => 0,
+        ExitReason::RemoteLost(why) => {
+            eprintln!("mcp-connect: remote connection lost: {why}; reconnect the server in your client");
+            EXIT_REMOTE_LOST
+        }
+    }
 }
 
 /// Commands whose stdout is the MCP stream. An update check there delays
 /// the handshake, and a finished update exits the server under the IDE.
 fn serves_stdio(cli: &Cli) -> bool {
-    if cli.url.is_some() {
+    if cli.remote.url.is_some() {
         return true;
     }
     matches!(
@@ -382,9 +304,9 @@ fn serves_stdio(cli: &Cli) -> bool {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(args::normalize_argv(std::env::args().collect()));
 
-    setup_logging(cli.debug, cli.log_level.clone())?;
+    let log = setup_logging(cli.debug, cli.log_level.clone())?;
 
     // Daily auto-update check (if enabled)
     if !serves_stdio(&cli) && commands::update::check_and_auto_update().await {
@@ -393,24 +315,9 @@ async fn main() -> Result<()> {
     }
 
     // Quick connection mode: mcp-connect <url>
-    if let Some(url) = cli.url {
-        if url.starts_with("http://") || url.starts_with("https://") {
-            return commands::proxy::run_proxy(
-                url,
-                None,  // fallbacks
-                30,    // timeout
-                3,     // retry_attempts
-                1000,  // retry_delay
-                cli.headers,
-                cli.auth_token,
-                None,  // api_key
-                None,  // user_agent
-                None,  // oauth_client_id
-                None,  // oauth_client_secret
-                8085,  // oauth_redirect_port
-                cli.debug,
-            ).await;
-        }
+    if cli.command.is_none() && cli.remote.url.is_some() {
+        let reason = commands::proxy::run_proxy(cli.remote.options(None)?, log).await?;
+        std::process::exit(exit_code(&reason));
     }
 
     let Some(command) = cli.command else {
@@ -490,38 +397,18 @@ async fn main() -> Result<()> {
             commands::generate::generate(ide_type, output)
         }
 
-        Commands::Proxy {
-            endpoint, fallbacks, timeout, retry_attempts, retry_delay,
-            headers, auth_token, api_key, user_agent,
-            oauth_client_id, oauth_client_secret, oauth_redirect_port,
-        } => {
-            commands::proxy::run_proxy(
-                endpoint, fallbacks, timeout, retry_attempts, retry_delay,
-                headers, auth_token, api_key, user_agent,
-                oauth_client_id, oauth_client_secret, oauth_redirect_port, cli.debug,
-            ).await
+        Commands::Proxy { endpoint, remote } => {
+            let reason = commands::proxy::run_proxy(remote.options(endpoint.as_deref())?, log).await?;
+            std::process::exit(exit_code(&reason));
         }
 
-        Commands::LoadBalance {
-            endpoints, transport, timeout, retry_attempts, retry_delay,
-            headers, auth_token, api_key, user_agent,
-        } => {
-            commands::proxy::run_load_balance(
-                endpoints, transport, timeout, retry_attempts, retry_delay,
-                headers, auth_token, api_key, user_agent, cli.debug,
-            ).await
+        Commands::LoadBalance { .. } => {
+            eprintln!("mcp-connect: load-balance was removed; use `mcp-connect proxy --endpoint <url>`");
+            std::process::exit(EXIT_REMOVED);
         }
 
-        Commands::Test {
-            endpoint, transport, timeout, headers, auth_token, api_key, user_agent,
-        } => {
-            commands::proxy::test_connection(
-                endpoint, transport, timeout, headers, auth_token, api_key, user_agent,
-            ).await
-        }
-
-        Commands::NotificationDemo { count } => {
-            commands::proxy::run_notification_demo(count).await
+        Commands::Test { endpoint, remote } => {
+            commands::proxy::test_connection(remote.options(endpoint.as_deref())?).await
         }
 
         Commands::Auth {
