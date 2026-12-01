@@ -98,6 +98,9 @@ struct OAuthState {
     issued: u32,
     /// `grant_type` of every token request, in order.
     grants: Vec<String>,
+    /// Refresh requests answered with invalid_grant.
+    rejected: u32,
+    reject_all_refreshes: bool,
 }
 
 impl OAuthState {
@@ -150,8 +153,9 @@ fn answer_oauth(state: &mut State, base: &str, request: &Recorded) -> Option<Str
         let grant = params.get("grant_type").cloned().unwrap_or_default();
         oauth.grants.push(grant.clone());
         let stale = grant == "refresh_token"
-            && !params.get("refresh_token").is_some_and(|r| oauth.refresh.remove(r));
+            && (oauth.reject_all_refreshes || !params.get("refresh_token").is_some_and(|r| oauth.refresh.remove(r)));
         if stale {
+            oauth.rejected += 1;
             return Some(json_response("400 Bad Request", &json!({"error": "invalid_grant"})));
         }
         return Some(json_response("200 OK", &oauth.issue()));
@@ -465,6 +469,18 @@ impl HttpMock {
         if let Some(oauth) = self.state.lock().unwrap().oauth.as_mut() {
             oauth.access.clear();
         }
+    }
+
+    /// Answers every refresh with invalid_grant, so only a sign in helps.
+    pub fn reject_refreshes(&self) {
+        if let Some(oauth) = self.state.lock().unwrap().oauth.as_mut() {
+            oauth.reject_all_refreshes = true;
+        }
+    }
+
+    /// Refresh requests answered with invalid_grant so far.
+    pub fn rejected_refreshes(&self) -> u32 {
+        self.state.lock().unwrap().oauth.as_ref().map_or(0, |o| o.rejected)
     }
 
     /// `grant_type` of every token request so far.

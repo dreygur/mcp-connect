@@ -230,13 +230,23 @@ impl OAuthSession {
         }
     }
 
+    /// The saved access token; changes whenever anyone saves a new one.
+    async fn saved_token(&self) -> Option<String> {
+        let stored = self.store().load().await.ok().flatten()?;
+        let value = serde_json::to_value(stored).ok()?;
+        value.pointer("/token_response/access_token")?.as_str().map(str::to_string)
+    }
+
     async fn sign_in_now(&self) -> Result<(), String> {
         let store = self.store();
+        let before = self.saved_token().await;
         let _lock = lock_file(store.sign_in_lock()).await.map_err(|e| e.to_string())?;
 
-        // Another process may have signed in while this one waited
-        if let Some(manager) = self.manager_from_store().await? {
-            if manager.get_access_token().await.is_ok() {
+        // Another process signed in while this one waited. A token that was
+        // already saved does not count: the remote may have revoked it.
+        let after = self.saved_token().await;
+        if after.is_some() && after != before {
+            if let Some(manager) = self.manager_from_store().await? {
                 *self.manager.lock().await = Some(manager);
                 return Ok(());
             }

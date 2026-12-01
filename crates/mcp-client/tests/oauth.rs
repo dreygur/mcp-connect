@@ -152,6 +152,143 @@ async fn test_callback_checks_state() {
     assert_eq!(waiting.await.unwrap().unwrap(), ("c1".to_string(), "s1".to_string()));
 }
 
+async fn signed_in(mock: &HttpMock, dir: &Path, browser: &Arc<MockBrowser>) -> (Arc<OAuthSession>, mcp_client::remote::Opened) {
+    let oauth = session(mock, dir, Arc::clone(browser), OAuthOptions::default());
+    let opened = HttpOpener::new(mock.options(), Some(Arc::clone(&oauth))).open(INITIALIZE).await.unwrap();
+    (oauth, opened)
+}
+
+/// Rewrites the saved token as received long ago, so it reads as expired.
+async fn age_saved_token(dir: &Path, endpoint: &str) {
+    let store = FileCredentialStore::at(dir, endpoint);
+    let mut value = serde_json::to_value(store.load().await.unwrap().unwrap()).unwrap();
+    value["token_received_at"] = json!(1);
+    store.save(serde_json::from_value(value).unwrap()).await.unwrap();
+}
+
+// Three requests hitting 401 together open the browser once, not three times
+#[tokio::test]
+async fn test_concurrent_401s_sign_in_once() {
+    let mock = HttpMock::start().await;
+    mock.require_oauth();
+    let dir = temp_dir("concurrent401");
+    let browser = Arc::new(MockBrowser::default());
+    let (_oauth, opened) = signed_in(&mock, &dir, &browser).await;
+
+    mock.expire_tokens();
+    mock.reject_refreshes();
+    let call = |id: u32| format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#);
+    let (a, b, c) = (call(2), call(3), call(4));
+    let (ra, rb, rc) = tokio::join!(opened.transport.send(&a), opened.transport.send(&b), opened.transport.send(&c));
+    assert!(ra.is_ok() && rb.is_ok() && rc.is_ok(), "{ra:?} {rb:?} {rc:?}");
+    assert_eq!(browser.opened().len(), 2, "one sign in at open, one for all three 401s");
+}
+
+// A second process for the same remote waits for the first one's sign in
+#[tokio::test]
+async fn test_two_sessions_open_one_browser() {
+    let mock = HttpMock::start().await;
+    mock.require_oauth();
+    let dir = temp_dir("twosessions");
+    let browser = Arc::new(MockBrowser::default());
+    let first = session(&mock, &dir, Arc::clone(&browser), OAuthOptions::default());
+    let second = session(&mock, &dir, Arc::clone(&browser), OAuthOptions::default());
+
+    let (a, b) = tokio::join!(first.sign_in(), second.sign_in());
+    assert!(a.is_ok() && b.is_ok());
+    assert_eq!(browser.opened().len(), 1);
+}
+
+// Two refreshes at once must not spend the same rotating refresh token
+#[tokio::test]
+async fn test_parallel_refresh_keeps_rotation() {
+    let mock = HttpMock::start().await;
+    mock.require_oauth();
+    let dir = temp_dir("rotation");
+    let browser = Arc::new(MockBrowser::default());
+    let (first, _opened) = signed_in(&mock, &dir, &browser).await;
+    let second = session(&mock, &dir, Arc::clone(&browser), OAuthOptions::default());
+    assert!(second.token().await.is_some());
+
+    let (a, b) = tokio::join!(first.refresh(), second.refresh());
+    assert!(a && b);
+    assert_eq!(mock.rejected_refreshes(), 0);
+}
+
+// What serve uses: an expired saved token is refreshed before it is handed out
+#[tokio::test]
+async fn test_provider_refreshes_expired_token() {
+    use mcp_client::oauth::ManagerTokenProvider;
+    use mcp_client::TokenProvider;
+    let mock = HttpMock::start().await;
+    mock.require_oauth();
+    let dir = temp_dir("provider");
+    let browser = Arc::new(MockBrowser::default());
+    signed_in(&mock, &dir, &browser).await;
+
+    age_saved_token(&dir, &mock.url()).await;
+    let provider = ManagerTokenProvider(session(&mock, &dir, Arc::clone(&browser), OAuthOptions::default()));
+    assert_eq!(provider.get_token().await.unwrap(), "a2");
+    assert_eq!(mock.token_grants(), ["authorization_code", "refresh_token"]);
+}
+
+// Servers without discovery metadata: preset endpoints, no discovery, no registration
+#[tokio::test]
+async fn test_preset_endpoints_skip_discovery() {
+    let mock = HttpMock::start().await;
+    mock.require_oauth();
+    let dir = temp_dir("preset");
+    let base = mock.url().trim_end_matches("/mcp").to_string();
+    let options = OAuthOptions {
+        client_id: Some("preregistered".to_string()),
+        auth_url: Some(format!("{base}/authorize")),
+        token_url: Some(format!("{base}/token")),
+        ..Default::default()
+    };
+    let oauth = session(&mock, &dir, Arc::new(MockBrowser::default()), options);
+
+    HttpOpener::new(mock.options(), Some(oauth)).open(INITIALIZE).await.unwrap();
+    let paths: Vec<String> = mock.requests().into_iter().map(|r| r.path).collect();
+    assert!(!paths.iter().any(|p| p.contains("oauth-authorization-server") || p.contains("openid-configuration")));
+    assert!(!paths.iter().any(|p| p == "/register"));
+}
+
+// The legacy transport follows the same 401 rule on its GET and POSTs
+#[tokio::test]
+async fn test_legacy_sign_in_and_refresh() {
+    use mcp_client::remote_options::{RemoteOptions, TransportOrder};
+    let mock = HttpMock::start().await;
+    mock.legacy_mode();
+    mock.require_oauth();
+    let dir = temp_dir("legacyauth");
+    let browser = Arc::new(MockBrowser::default());
+    let oauth = session(&mock, &dir, Arc::clone(&browser), OAuthOptions::default());
+    let options = RemoteOptions { transport: TransportOrder::SseOnly, ..mock.options() };
+
+    let opened = HttpOpener::new(options, Some(oauth)).open(INITIALIZE).await.unwrap();
+    assert_eq!(browser.opened().len(), 1);
+
+    mock.expire_tokens();
+    opened.transport.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).await.unwrap();
+    assert_eq!(browser.opened().len(), 1);
+    assert_eq!(mock.token_grants(), ["authorization_code", "refresh_token"]);
+}
+
+// With our state, an error callback ends the wait, and its text is escaped
+#[tokio::test]
+async fn test_callback_error_is_escaped() {
+    use mcp_client::oauth::callback;
+    let port = free_port();
+    let listener = callback::bind(port).await.unwrap();
+    let waiting = tokio::spawn(async move { callback::wait(&listener, "/callback", "s1").await });
+
+    let url = format!("http://127.0.0.1:{port}/callback?error=%3Cscript%3Ex%3C%2Fscript%3E&state=s1");
+    let page = reqwest::get(url).await.unwrap().text().await.unwrap();
+    assert!(!page.contains("<script>x"));
+    assert!(page.contains("&lt;script&gt;"));
+    assert!(waiting.await.unwrap().is_err());
+}
+
 #[test]
 fn test_protocol_params_refused() {
     let options = OAuthOptions { authorize_params: vec![("client_id".to_string(), "x".to_string())], ..Default::default() };
