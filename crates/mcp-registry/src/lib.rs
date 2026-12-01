@@ -219,7 +219,7 @@ impl RegistryClient {
 
     /// Check if a server has remote (HTTP) transport support.
     pub fn has_remote_transport(server: &ServerDetail) -> bool {
-        server.remotes.as_ref().map_or(false, |r| !r.is_empty())
+        server.remotes.as_ref().is_some_and(|r| !r.is_empty())
     }
 
     /// Convert ServerDetail to our RemoteConfig format.

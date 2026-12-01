@@ -26,20 +26,11 @@ struct Asset {
     browser_download_url: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+// auto_update defaults to off: replacing the binary is the user's call (`update --auto true`)
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct UpdateState {
     last_check: u64,
     auto_update: bool,
-}
-
-impl Default for UpdateState {
-    fn default() -> Self {
-        Self {
-            last_check: 0,
-            // Replacing the binary is the user's call: `update --auto true`
-            auto_update: false,
-        }
-    }
 }
 
 impl UpdateState {
