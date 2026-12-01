@@ -316,7 +316,7 @@ impl McpRemoteClient {
         }
 
         let parsed: Value = serde_json::from_str(&response)
-            .map_err(|e| ClientError::Json(e))?;
+            .map_err(ClientError::Json)?;
 
         if let Some(error) = parsed.get("error") {
             return Err(ClientError::Protocol(format!("Initialize error: {}", error)));

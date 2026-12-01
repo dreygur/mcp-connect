@@ -116,11 +116,12 @@ pub async fn search(query: &str, remote_only: bool, source_name: Option<&str>) -
             println!();
 
             // Ask user if they want to see more after every PAGE_SIZE items
-            if (i + 1) % PAGE_SIZE == 0 && (i + 1) < total_in_page {
-                if !prompt_continue(displayed_count, None)? {
-                    show_footer(&filtered_servers);
-                    return Ok(());
-                }
+            if (i + 1) % PAGE_SIZE == 0
+                && (i + 1) < total_in_page
+                && !prompt_continue(displayed_count, None)?
+            {
+                show_footer(&filtered_servers);
+                return Ok(());
             }
         }
 
@@ -129,11 +130,9 @@ pub async fn search(query: &str, remote_only: bool, source_name: Option<&str>) -
             cursor = Some(c);
 
             // Ask if user wants to fetch more
-            if total_in_page > 0 {
-                if !prompt_continue(displayed_count, None)? {
-                    show_footer(&filtered_servers);
-                    return Ok(());
-                }
+            if total_in_page > 0 && !prompt_continue(displayed_count, None)? {
+                show_footer(&filtered_servers);
+                return Ok(());
             }
         } else {
             // No more results
@@ -350,11 +349,12 @@ pub async fn list(remote_only: bool, source_name: Option<&str>) -> Result<()> {
             println!();
 
             // Ask user if they want to see more after every PAGE_SIZE items
-            if (i + 1) % PAGE_SIZE == 0 && (i + 1) < total_in_page {
-                if !prompt_continue(displayed_count, None)? {
-                    show_footer(&filtered_servers);
-                    return Ok(());
-                }
+            if (i + 1) % PAGE_SIZE == 0
+                && (i + 1) < total_in_page
+                && !prompt_continue(displayed_count, None)?
+            {
+                show_footer(&filtered_servers);
+                return Ok(());
             }
         }
 
@@ -363,11 +363,9 @@ pub async fn list(remote_only: bool, source_name: Option<&str>) -> Result<()> {
             cursor = Some(c);
 
             // Ask if user wants to fetch more
-            if total_in_page > 0 {
-                if !prompt_continue(displayed_count, None)? {
-                    show_footer(&filtered_servers);
-                    return Ok(());
-                }
+            if total_in_page > 0 && !prompt_continue(displayed_count, None)? {
+                show_footer(&filtered_servers);
+                return Ok(());
             }
         } else {
             // No more results

@@ -56,7 +56,7 @@ impl StdioMcpProxy {
         // Set up graceful shutdown signal handling
         #[cfg(unix)]
         let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .map_err(|e| ProxyError::Io(e))?;
+            .map_err(ProxyError::Io)?;
 
         loop {
             line.clear();

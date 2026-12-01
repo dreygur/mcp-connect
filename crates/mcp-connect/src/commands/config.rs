@@ -91,7 +91,7 @@ async fn add_interactive(name: &str) -> Result<ServerConfig> {
     // Show options
     println!("\nFound {} server(s):", servers.len());
     for (i, server) in servers.iter().enumerate() {
-        println!("{}. {} - {}", i + 1, server.name, &server.description);
+        println!("{}. {} - {}", i + 1, server.name, server.description);
     }
 
     let selection = Text::new("Select server (enter number):")
@@ -369,7 +369,7 @@ pub async fn test(name: Option<String>, test_all: bool) -> Result<()> {
     if test_all {
         println!("🧪 Testing all configured servers...\n");
 
-        for (server_name, _) in &config.servers {
+        for server_name in config.servers.keys() {
             test_single_server(&config, server_name).await?;
             println!();
         }
