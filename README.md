@@ -1,7 +1,7 @@
 # MCP Connect
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Rust](https://img.shields.io/badge/rust-1.75%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](https://www.rust-lang.org/)
 [![npm](https://img.shields.io/npm/v/@dreygur/mcp)](https://www.npmjs.com/package/@dreygur/mcp)
 [![GitHub stars](https://img.shields.io/github/stars/dreygur/mcp-connect?style=social)](https://github.com/dreygur/mcp-connect/stargazers)
 
@@ -92,6 +92,15 @@ npx @dreygur/mcp https://remote.mcp.server/sse
 npx @dreygur/mcp https://api.example.com/mcp --auth-token "your_token"
 ```
 
+**Coming from mcp-remote:** swap the package name and keep the arguments. A URL, a callback
+port, `--header "Name: ${VAR}"`, `--header-file`, `--transport`, `--authorize-param` and
+`--static-oauth-client-info` all work the same. OAuth servers open the sign in page on first
+use; `mcp-connect auth <url>` signs in from a terminal if your client times out first.
+
+```json
+{ "command": "npx", "args": ["-y", "@dreygur/mcp", "https://mcp.linear.app/mcp"] }
+```
+
 **Multi-server setup:**
 ```bash
 # Initialize configuration
@@ -125,10 +134,9 @@ Full documentation is available at [dreygur.js.org/mcp-connect](https://dreygur.
 
 ```
 crates/
-├── mcp-types/      # Common types and traits
-├── mcp-server/     # Server-side MCP (STDIO)
-├── mcp-client/     # Client for remote HTTP servers
-├── mcp-proxy/      # Message forwarding and routing
+├── mcp-types/      # Config types and shared errors
+├── mcp-client/     # Streamable HTTP and legacy SSE transports, OAuth
+├── mcp-proxy/      # Raw JSON relay between stdio and the remote
 ├── mcp-registry/   # MCP Registry API client
 ├── mcp-config/     # Configuration management
 └── mcp-connect/    # CLI
@@ -167,7 +175,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for details.
 ## Requirements
 
 - Node.js 14+ (for npm installation)
-- Rust 1.75+ (for building from source)
+- Rust 1.89+ (for building from source)
 
 ## Contributing
 

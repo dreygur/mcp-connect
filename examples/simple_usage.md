@@ -206,19 +206,6 @@ mcp-connect proxy \
   --endpoint "https://api.example.com/mcp" \
   --headers "Authorization: Bearer ${TOKEN},X-Custom-Header: value" \
   --timeout 60 \
-  --retry-attempts 5 \
-  --debug
-```
-
-### Load Balancing
-
-```bash
-# Distribute requests across multiple endpoints
-mcp-connect load-balance \
-  --endpoints "https://api1.example.com/mcp,https://api2.example.com/mcp" \
-  --transport "http" \
-  --timeout 30 \
-  --retry-attempts 3 \
   --debug
 ```
 
@@ -420,7 +407,7 @@ rl.on('line', (line) => {
 ### Dockerfile
 
 ```dockerfile
-FROM rust:1.75 as builder
+FROM rust:1.89 as builder
 WORKDIR /app
 COPY . .
 RUN cargo build --release --bin mcp-connect
