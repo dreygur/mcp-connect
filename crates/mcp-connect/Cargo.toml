@@ -1,6 +1,6 @@
 [package]
 name = "mcp-connect"
-version = "0.3.7"
+version = "0.3.8"
 edition = "2021"
 rust-version.workspace = true
 authors = ["Rakibul Yeasin <ryeasin03@gmail.com>"]
