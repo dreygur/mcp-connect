@@ -49,6 +49,45 @@ struct State {
     next_event: u32,
     hop_to: Option<String>,
     oauth: Option<OAuthState>,
+    legacy: Option<Legacy>,
+    init_status: Option<u16>,
+    init_html: bool,
+}
+
+/// The 2024-11-05 HTTP+SSE transport: GET opens the stream, POSTs go to `/messages`.
+struct Legacy {
+    /// The `endpoint` event's data; `None` sends no endpoint event.
+    endpoint: Option<String>,
+    post_status: Option<u16>,
+}
+
+const LEGACY_POST_PATH: &str = "/messages";
+
+fn status_only(code: u16) -> String {
+    response(&format!("{code} Mock"), &[], "")
+}
+
+fn init_result(message: &Value) -> Value {
+    json!({
+        "protocolVersion": message["params"]["protocolVersion"],
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": "mock", "version": "1"}
+    })
+}
+
+/// Legacy POSTs are accepted with 202; replies go out on the open stream.
+fn answer_legacy_post(state: &mut State, request: &Recorded) -> String {
+    if let Some(code) = state.legacy.as_ref().and_then(|l| l.post_status) {
+        return status_only(code);
+    }
+    let message: Value = serde_json::from_str(&request.body).unwrap_or(Value::Null);
+    if let (Some(id), Some(method)) = (message.get("id"), message["method"].as_str()) {
+        let result = if method == "initialize" { init_result(&message) } else { json!({}) };
+        if let Some(stream) = &state.stream {
+            let _ = stream.send(Some(format!("event: message\ndata: {}\n\n", reply(id, result))));
+        }
+    }
+    response("202 Accepted", &[], "")
 }
 
 /// An authorization server living next to the MCP endpoint.
@@ -181,9 +220,17 @@ async fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Recorded> {
 /// Holds a GET open and writes pushed events until the test drops it.
 async fn serve_stream(reader: &mut BufReader<TcpStream>, state: &Shared) {
     let (tx, mut rx) = mpsc::unbounded_channel();
-    state.lock().unwrap().stream = Some(tx);
+    let endpoint = {
+        let mut state = state.lock().unwrap();
+        state.stream = Some(tx);
+        state.legacy.as_ref().and_then(|l| l.endpoint.clone())
+    };
     let stream = reader.get_mut();
-    if stream.write_all(sse_head().as_bytes()).await.is_err() {
+    let mut head = sse_head().to_string();
+    if let Some(endpoint) = endpoint {
+        head.push_str(&format!("event: endpoint\ndata: {endpoint}\n\n"));
+    }
+    if stream.write_all(head.as_bytes()).await.is_err() {
         return;
     }
     while let Some(Some(event)) = rx.recv().await {
@@ -200,20 +247,25 @@ fn answer_post(state: &Shared, request: &Recorded) -> Option<(String, bool)> {
         let to = state.hop_to.clone().unwrap_or_default();
         return Some((response("307 Temporary Redirect", &[("location", to)], ""), false));
     }
+    if request.path.starts_with(LEGACY_POST_PATH) {
+        return Some((answer_legacy_post(&mut state, request), false));
+    }
 
     let message: Value = serde_json::from_str(&request.body).unwrap_or(Value::Null);
     let rpc = message["method"].as_str().unwrap_or_default().to_string();
     if rpc == "initialize" {
+        if let Some(code) = state.init_status {
+            return Some((status_only(code), false));
+        }
+        if state.init_html {
+            let headers = [("content-type", "text/html".to_string())];
+            return Some((response("200 OK", &headers, "<html>not mcp</html>"), false));
+        }
         state.next_session += 1;
         let session = format!("s{}", state.next_session);
         state.sessions.insert(session.clone());
-        let result = json!({
-            "protocolVersion": message["params"]["protocolVersion"],
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "mock", "version": "1"}
-        });
         let headers = [("content-type", "application/json".to_string()), (SESSION_HEADER, session)];
-        return Some((response("200 OK", &headers, &reply(&message["id"], result)), false));
+        return Some((response("200 OK", &headers, &reply(&message["id"], init_result(&message))), false));
     }
 
     let session = request.headers.get(SESSION_HEADER).cloned().unwrap_or_default();
@@ -368,6 +420,39 @@ impl HttpMock {
     /// Forgets every session, so the next request gets 404.
     pub fn expire_sessions(&self) {
         self.state.lock().unwrap().sessions.clear();
+    }
+
+    /// Speaks only the legacy transport: the streamable initialize gets 405.
+    pub fn legacy_mode(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.legacy = Some(Legacy { endpoint: Some(format!("{LEGACY_POST_PATH}?sessionId=l1")), post_status: None });
+        state.init_status = Some(405);
+    }
+
+    /// Sets the legacy `endpoint` event's data; `None` sends none.
+    pub fn legacy_endpoint(&self, endpoint: Option<&str>) {
+        if let Some(legacy) = self.state.lock().unwrap().legacy.as_mut() {
+            legacy.endpoint = endpoint.map(str::to_string);
+        }
+    }
+
+    /// Every legacy POST gets this status.
+    pub fn legacy_post_status(&self, code: u16) {
+        if let Some(legacy) = self.state.lock().unwrap().legacy.as_mut() {
+            legacy.post_status = Some(code);
+        }
+    }
+
+    /// The streamable initialize gets this status.
+    pub fn initialize_status(&self, code: u16) {
+        self.state.lock().unwrap().init_status = Some(code);
+    }
+
+    /// The streamable initialize gets an HTML page.
+    pub fn initialize_html(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.init_html = true;
+        state.init_status = None;
     }
 
     /// Requires a bearer token, served by an authorization server on this mock.
