@@ -174,11 +174,7 @@ impl HttpTransport {
         }
 
         if !response.status().is_success() {
-            return Err(ClientError::Protocol(format!(
-                "HTTP error: {} {}",
-                response.status().as_u16(),
-                response.status().canonical_reason().unwrap_or("Unknown")
-            )));
+            return Err(ClientError::Status(response.status()));
         }
 
         let status = response.status();
@@ -278,11 +274,10 @@ impl McpClientTransport for HttpTransport {
                 Ok(response) => return Ok(response),
                 Err(e) => {
                     error!("Request attempt {} failed: {}", attempt, e);
-                    if attempt < self.config.retry_attempts {
-                        tokio::time::sleep(self.config.retry_delay).await;
-                    } else {
+                    if !e.never_sent() || attempt == self.config.retry_attempts {
                         return Err(e);
                     }
+                    tokio::time::sleep(self.config.retry_delay).await;
                 }
             }
         }

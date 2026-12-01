@@ -239,6 +239,9 @@ impl McpRemoteClient {
                     }
                     Err(e) => {
                         error!("Request attempt {} failed: {}", attempt, e);
+                        if !e.never_sent() && !e.session_expired() {
+                            return Err(e);
+                        }
 
                         // Mark transport as disconnected
                         drop(transport_guard);
