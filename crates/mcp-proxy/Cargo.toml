@@ -7,7 +7,6 @@ authors = ["Rakibul Yeasin <ryeasin03@gmail.com>"]
 
 [dependencies]
 mcp-types = { path = "../mcp-types" }
-mcp-server = { path = "../mcp-server" }
 mcp-client = { path = "../mcp-client" }
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -21,7 +20,6 @@ async-trait = { workspace = true }
 rmcp = { workspace = true }
 oauth2 = { workspace = true }
 url = { workspace = true }
-reqwest = { workspace = true }
 
 [dev-dependencies]
 mcp-client = { path = "../mcp-client", features = ["test-support"] }

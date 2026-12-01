@@ -11,7 +11,6 @@ path = "src/main.rs"
 
 [dependencies]
 mcp-types = { path = "../mcp-types" }
-mcp-server = { path = "../mcp-server" }
 mcp-client = { path = "../mcp-client" }
 mcp-proxy = { path = "../mcp-proxy" }
 mcp-registry = { path = "../mcp-registry" }
