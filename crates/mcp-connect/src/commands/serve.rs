@@ -3,10 +3,8 @@
 //! Run the multiplexing MCP server that serves all configured remote servers.
 
 use anyhow::{Context, Result};
-use mcp_client::{
-    McpRemoteClient, OAuthDiscovery, OAuthMetadata,
-    TokenProvider, ClientToken, StaticTokenProvider,
-};
+use mcp_client::oauth::{ManagerTokenProvider, OAuthOptions, OAuthSession, SystemBrowser};
+use mcp_client::{McpRemoteClient, TokenProvider};
 use mcp_config::ConfigManager;
 use mcp_proxy::stdio_proxy::StdioProxyBuilder;
 use mcp_proxy::version::negotiate_version;
@@ -18,6 +16,24 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 const INITIALIZED_METHOD: &str = "notifications/initialized";
+
+/// Maps a server's `oauth` config onto the shared sign in options.
+fn oauth_options(config: &OAuthConfig) -> Result<OAuthOptions> {
+    if !config.use_pkce {
+        warn!("usePkce: false is ignored; sign in always uses PKCE");
+    }
+    let redirect = url::Url::parse(&config.redirect_url).context("Invalid redirect URL in OAuth config")?;
+    Ok(OAuthOptions {
+        client_id: Some(config.client_id.clone()),
+        client_secret: config.client_secret.clone(),
+        scopes: config.scopes.clone(),
+        auth_url: Some(config.auth_url.clone()),
+        token_url: Some(config.token_url.clone()),
+        redirect_port: redirect.port(),
+        callback_path: redirect.path().to_string(),
+        ..OAuthOptions::default()
+    })
+}
 
 /// Run the multiplexing server.
 pub async fn serve(debug: bool) -> Result<()> {
@@ -130,32 +146,20 @@ impl MultiplexingStrategy {
         })
     }
 
-    /// Set up OAuth provider for a server.
+    /// Set up OAuth provider for a server. Signs in at startup, as before,
+    /// and refreshes for the life of the process through the shared store.
     async fn setup_oauth_provider(
         server_name: &str,
         endpoint: &str,
         oauth_config: &OAuthConfig,
     ) -> Result<Arc<dyn TokenProvider>> {
-        // Try cached token first (with auto-refresh if expired)
-        if let Some((token, refresh, client_id, secret)) = OAuthDiscovery::load_cached_token(endpoint) {
-            if !OAuthDiscovery::is_token_expired(endpoint) {
-                info!("Using cached OAuth token for: {}", server_name);
-                return Ok(Arc::new(StaticTokenProvider::new(token)));
-            }
-            // Try refresh
-            if let Some(ref r) = refresh {
-                let discovery = OAuthDiscovery::with_credentials(Some(client_id.clone()), secret.clone(), None)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-                if let Ok(new_token) = discovery.refresh_token(endpoint, r, &client_id, secret.as_deref()).await {
-                    info!("Token refreshed for: {}", server_name);
-                    return Ok(Arc::new(StaticTokenProvider::new(new_token.access_token)));
-                }
-            }
+        let session = OAuthSession::new(endpoint, oauth_options(oauth_config)?, Arc::new(SystemBrowser), None)
+            .map_err(anyhow::Error::msg)?;
+        if session.token().await.is_none() {
+            info!("Starting OAuth flow for server: {}", server_name);
+            session.sign_in().await.map_err(anyhow::Error::msg)?;
         }
-
-        // Full OAuth flow
-        let token = Self::perform_oauth_flow(server_name, endpoint, oauth_config).await?;
-        Ok(Arc::new(StaticTokenProvider::new(token.access_token)))
+        Ok(Arc::new(ManagerTokenProvider(session)))
     }
 
     /// Ensure a client is connected and initialized. The only place that
@@ -194,55 +198,6 @@ impl MultiplexingStrategy {
     /// Mark a client as disconnected (for reconnection on next use)
     async fn mark_disconnected(&self, server_name: &str) {
         self.sessions.lock().await.remove(server_name);
-    }
-
-    /// Perform full OAuth flow for a server that requires authentication.
-    async fn perform_oauth_flow(server_name: &str, endpoint: &str, oauth_config: &OAuthConfig) -> Result<ClientToken> {
-        info!("Starting OAuth flow for server: {}", server_name);
-
-        // Extract port from redirect URL
-        let redirect_url = url::Url::parse(&oauth_config.redirect_url)
-            .context("Invalid redirect URL in OAuth config")?;
-        let port = redirect_url.port().unwrap_or(8085);
-
-        // Create discovery with explicit credentials
-        let discovery = OAuthDiscovery::with_credentials(
-            Some(oauth_config.client_id.clone()),
-            oauth_config.client_secret.clone(),
-            Some(port),
-        ).map_err(|e| anyhow::anyhow!("{}", e))?;
-
-        // Build metadata from config
-        let metadata = OAuthMetadata {
-            authorization_endpoint: oauth_config.auth_url.clone(),
-            token_endpoint: oauth_config.token_url.clone(),
-            revocation_endpoint: None,
-            registration_endpoint: None,
-            response_types_supported: vec!["code".to_string()],
-            grant_types_supported: vec!["authorization_code".to_string(), "refresh_token".to_string()],
-            code_challenge_methods_supported: if oauth_config.use_pkce { vec!["S256".to_string()] } else { vec![] },
-            scopes_supported: oauth_config.scopes.clone(),
-        };
-
-        // Use OAuthDiscovery to handle the browser flow
-        let token = discovery.authenticate(&metadata, Some(oauth_config.scopes.clone())).await
-            .map_err(|e| anyhow::anyhow!("OAuth authentication failed: {}", e))?;
-
-        // Save token to cache - prefer token's client_id (from dynamic registration) over config
-        let client_id = token.client_id.as_deref().unwrap_or(&oauth_config.client_id);
-        let client_secret = token.client_secret.as_deref().or(oauth_config.client_secret.as_deref());
-        if let Err(e) = OAuthDiscovery::save_token_to_cache(
-            endpoint,
-            &token.access_token,
-            token.refresh_token.as_deref(),
-            token.expires_at,
-            client_id,
-            client_secret,
-        ) {
-            warn!("Failed to cache OAuth token: {}", e);
-        }
-
-        Ok(token)
     }
 
     /// Route a request to the appropriate server based on namespace.

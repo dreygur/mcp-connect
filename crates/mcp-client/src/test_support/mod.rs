@@ -3,5 +3,5 @@
 mod http_mock;
 mod mock_opener;
 
-pub use http_mock::{HttpMock, Recorded};
+pub use http_mock::{HttpMock, MockBrowser, Recorded};
 pub use mock_opener::{MockOpener, MockRemote};

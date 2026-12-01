@@ -4,14 +4,20 @@
 //! arguments `mcp-remote` takes, so a config can swap the package name.
 
 use crate::headers::{self, HeaderArgs};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::Args;
+use mcp_client::oauth::{OAuthOptions, OAuthSession, SystemBrowser};
 use mcp_client::remote_options::{RemoteOptions, TransportOrder};
+use mcp_config::expand_env_vars;
+use serde::Deserialize;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::warn;
 
 const SUBCOMMAND_PROXY: &str = "proxy";
+const DEFAULT_AUTH_TIMEOUT_SECS: u64 = 300;
+const AUTHORIZATION: &str = "authorization";
 const NPX_YES: &str = "-y";
 /// Flags every command takes besides `RemoteArgs`.
 const GLOBAL_FLAGS: [&str; 5] = ["debug", "log-level", "help", "version", "endpoint"];
@@ -68,6 +74,49 @@ pub struct RemoteArgs {
     #[arg(long, value_parser = parse_transport, default_value = "http-first")]
     pub transport: TransportOrder,
 
+    /// OAuth client id (skips dynamic registration)
+    #[arg(long)]
+    pub oauth_client_id: Option<String>,
+
+    #[arg(long)]
+    pub oauth_client_secret: Option<String>,
+
+    /// OAuth callback port (default: the saved one, else 8085)
+    #[arg(long)]
+    pub oauth_redirect_port: Option<u16>,
+
+    /// OAuth scopes, comma separated
+    #[arg(long, value_delimiter = ',')]
+    pub oauth_scopes: Vec<String>,
+
+    /// Authorization endpoint, for servers without discovery metadata
+    #[arg(long, requires = "oauth_token_url")]
+    pub oauth_auth_url: Option<String>,
+
+    /// Token endpoint, for servers without discovery metadata
+    #[arg(long, requires = "oauth_auth_url")]
+    pub oauth_token_url: Option<String>,
+
+    /// OAuth callback path; `mcp-remote` registers clients with /oauth/callback
+    #[arg(long)]
+    pub callback_path: Option<String>,
+
+    /// JSON or @file with client_id and client_secret, as `mcp-remote` takes it
+    #[arg(long)]
+    pub static_oauth_client_info: Option<String>,
+
+    /// Extra authorize URL parameter as key=value, such as audience=...
+    #[arg(long = "authorize-param")]
+    pub authorize_param: Vec<String>,
+
+    /// Accepted for `mcp-remote` configs; rmcp sends its own resource
+    #[arg(long)]
+    pub resource: Option<String>,
+
+    /// Seconds to wait for a browser sign in
+    #[arg(long, default_value_t = DEFAULT_AUTH_TIMEOUT_SECS)]
+    pub auth_timeout: u64,
+
     #[arg(long, hide = true, value_delimiter = ',')]
     pub fallbacks: Vec<String>,
 
@@ -119,6 +168,68 @@ impl RemoteArgs {
             transport: self.transport,
             timeout: self.timeout.map(Duration::from_secs),
         })
+    }
+}
+
+#[derive(Deserialize)]
+struct StaticClientInfo {
+    client_id: String,
+    client_secret: Option<String>,
+}
+
+/// `mcp-remote`'s `--static-oauth-client-info`: JSON, or `@path` to a JSON file.
+fn read_client_info(raw: &str) -> Result<StaticClientInfo> {
+    let text = match raw.strip_prefix('@') {
+        Some(path) => std::fs::read_to_string(path).with_context(|| format!("cannot read {path}"))?,
+        None => raw.to_string(),
+    };
+    serde_json::from_str(&expand_env_vars(&text)).context("invalid --static-oauth-client-info")
+}
+
+fn parse_param(raw: &str) -> Result<(String, String)> {
+    let (key, value) = raw.split_once('=').with_context(|| format!("expected key=value, got {raw:?}"))?;
+    Ok((key.to_string(), value.to_string()))
+}
+
+impl RemoteArgs {
+    /// Static auth was given, so OAuth stays off (as `mcp-remote` does for any header).
+    fn has_static_auth(&self) -> bool {
+        self.auth_token.is_some()
+            || self.api_key.is_some()
+            || !self.header.is_empty()
+            || self.header_file.is_some()
+            || self.headers.iter().any(|h| h.to_ascii_lowercase().starts_with(AUTHORIZATION))
+    }
+
+    fn callback_port(&self) -> Option<u16> {
+        self.port.as_deref().and_then(|p| p.parse().ok()).or(self.oauth_redirect_port)
+    }
+
+    /// The OAuth session for `url`, or `None` when static auth is in use.
+    pub fn oauth(&self, url: &str) -> Result<Option<Arc<OAuthSession>>> {
+        if self.has_static_auth() {
+            return Ok(None);
+        }
+        if self.resource.is_some() {
+            warn!("--resource is accepted but not used: the resource rmcp discovers is sent");
+        }
+
+        let info = self.static_oauth_client_info.as_deref().map(read_client_info).transpose()?;
+        let (info_id, info_secret) = info.map_or((None, None), |i| (Some(i.client_id), i.client_secret));
+        let defaults = OAuthOptions::default();
+        let options = OAuthOptions {
+            client_id: self.oauth_client_id.clone().or(info_id),
+            client_secret: self.oauth_client_secret.clone().or(info_secret),
+            scopes: self.oauth_scopes.clone(),
+            auth_url: self.oauth_auth_url.clone(),
+            token_url: self.oauth_token_url.clone(),
+            redirect_port: self.callback_port(),
+            callback_path: self.callback_path.clone().unwrap_or(defaults.callback_path),
+            authorize_params: self.authorize_param.iter().map(|p| parse_param(p)).collect::<Result<_>>()?,
+            sign_in_timeout: Duration::from_secs(self.auth_timeout),
+        };
+        let session = OAuthSession::new(url, options, Arc::new(SystemBrowser), None).map_err(anyhow::Error::msg)?;
+        Ok(Some(session))
     }
 }
 

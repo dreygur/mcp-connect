@@ -11,7 +11,7 @@ const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","param
 const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 
 async fn open(options: RemoteOptions) -> Result<Opened, SendError> {
-    HttpOpener::new(options).open(INITIALIZE).await
+    HttpOpener::new(options, None).open(INITIALIZE).await
 }
 
 async fn next(opened: &mut Opened) -> String {

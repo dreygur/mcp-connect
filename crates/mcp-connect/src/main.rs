@@ -221,22 +221,16 @@ enum Commands {
         remote: RemoteArgs,
     },
 
-    /// Pre-authenticate with an OAuth-protected endpoint
+    /// Sign in to an OAuth remote from a terminal
     Auth {
-        #[arg(long, help = "Remote server endpoint")]
-        endpoint: String,
+        #[arg(long, hide = true)]
+        endpoint: Option<String>,
 
-        #[arg(long, help = "OAuth client ID (optional if server supports dynamic registration)")]
-        oauth_client_id: Option<String>,
-
-        #[arg(long, help = "OAuth client secret (optional)")]
-        oauth_client_secret: Option<String>,
-
-        #[arg(long, help = "OAuth redirect port (default: 8085)", default_value = "8085")]
-        oauth_redirect_port: u16,
-
-        #[arg(long, help = "Clear cached token instead of authenticating")]
+        #[arg(long, help = "Remove the saved sign in instead of signing in")]
         clear: bool,
+
+        #[command(flatten)]
+        remote: RemoteArgs,
     },
 
     /// Update mcp-connect to the latest version
@@ -290,6 +284,12 @@ fn exit_code(reason: &ExitReason) -> i32 {
     }
 }
 
+async fn proxy(remote: &RemoteArgs, endpoint: Option<&str>, log: LogSink) -> Result<ExitReason> {
+    let options = remote.options(endpoint)?;
+    let oauth = remote.oauth(&options.url)?;
+    commands::proxy::run_proxy(options, oauth, log).await
+}
+
 /// Commands whose stdout is the MCP stream. An update check there delays
 /// the handshake, and a finished update exits the server under the IDE.
 fn serves_stdio(cli: &Cli) -> bool {
@@ -316,7 +316,7 @@ async fn main() -> Result<()> {
 
     // Quick connection mode: mcp-connect <url>
     if cli.command.is_none() && cli.remote.url.is_some() {
-        let reason = commands::proxy::run_proxy(cli.remote.options(None)?, log).await?;
+        let reason = proxy(&cli.remote, None, log).await?;
         std::process::exit(exit_code(&reason));
     }
 
@@ -398,7 +398,7 @@ async fn main() -> Result<()> {
         }
 
         Commands::Proxy { endpoint, remote } => {
-            let reason = commands::proxy::run_proxy(remote.options(endpoint.as_deref())?, log).await?;
+            let reason = proxy(&remote, endpoint.as_deref(), log).await?;
             std::process::exit(exit_code(&reason));
         }
 
@@ -408,15 +408,17 @@ async fn main() -> Result<()> {
         }
 
         Commands::Test { endpoint, remote } => {
-            commands::proxy::test_connection(remote.options(endpoint.as_deref())?).await
+            let options = remote.options(endpoint.as_deref())?;
+            let oauth = remote.oauth(&options.url)?;
+            commands::proxy::test_connection(options, oauth).await
         }
 
-        Commands::Auth {
-            endpoint, oauth_client_id, oauth_client_secret, oauth_redirect_port, clear,
-        } => {
-            commands::proxy::run_auth(
-                endpoint, oauth_client_id, oauth_client_secret, oauth_redirect_port, clear,
-            ).await
+        Commands::Auth { endpoint, clear, remote } => {
+            let options = remote.options(endpoint.as_deref())?;
+            match remote.oauth(&options.url)? {
+                Some(oauth) => commands::proxy::run_auth(&options.url, oauth, clear).await,
+                None => Err(anyhow::anyhow!("auth signs in with OAuth; drop --auth-token, --api-key and --header")),
+            }
         }
 
         Commands::Update { force, check, auto } => {
