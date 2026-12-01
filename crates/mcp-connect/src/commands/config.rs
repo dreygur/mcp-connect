@@ -364,7 +364,7 @@ pub fn remove(name: &str, force: bool) -> Result<()> {
 /// Test connectivity to a server.
 pub async fn test(name: Option<String>, test_all: bool) -> Result<()> {
     let mut manager = ConfigManager::new()?;
-    let config = manager.load()?;
+    let config = manager.load_resolved()?;
 
     if test_all {
         println!("🧪 Testing all configured servers...\n");
@@ -420,7 +420,7 @@ pub fn validate() -> Result<()> {
         anyhow::bail!("No configuration file found");
     }
 
-    let config = manager.load()?;
+    let config = manager.load_resolved()?;
     ConfigManager::validate(&config)?;
 
     println!("✓ Configuration is valid");

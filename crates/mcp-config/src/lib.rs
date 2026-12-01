@@ -82,16 +82,22 @@ impl ConfigManager {
         let content = fs::read_to_string(&self.config_path)
             .with_context(|| format!("Failed to read config file: {}", self.config_path.display()))?;
 
-        let mut config: ConnectConfig = serde_json::from_str(&content)
+        let config: ConnectConfig = serde_json::from_str(&content)
             .with_context(|| format!("Failed to parse config file: {}", self.config_path.display()))?;
 
-        // Load environment variables
-        self.load_env()?;
+        info!("Configuration loaded successfully with {} servers", config.servers.len());
+        Ok(config)
+    }
 
-        // Substitute environment variables in the config
+    /// Load configuration with `${VAR}` placeholders filled from the
+    /// environment and `.env`. Only for connecting: saving this result
+    /// would write secrets into the config file, so editors use `load()`.
+    pub fn load_resolved(&mut self) -> Result<ConnectConfig> {
+        let mut config = self.load()?;
+
+        self.load_env()?;
         self.substitute_env_vars(&mut config)?;
 
-        info!("Configuration loaded successfully with {} servers", config.servers.len());
         Ok(config)
     }
 
@@ -247,6 +253,42 @@ mod tests {
         let result = manager.substitute_string(re, "Bearer ${my_token}").unwrap();
 
         assert_eq!(result, "Bearer lowercase_secret");
+    }
+
+    // Editing commands load then save; a resolved secret must never reach disk
+    #[test]
+    fn test_save_keeps_env_placeholders() {
+        const SECRET_VAR: &str = "MCP_CONNECT_TEST_SECRET";
+        const SECRET: &str = "ghp_should_not_be_saved";
+
+        let path = std::env::temp_dir().join(format!("mcp-connect-{}.json", std::process::id()));
+        fs::write(&path, r#"{
+            "version": "1.0",
+            "servers": {
+                "github": {
+                    "remote": {
+                        "type": "streamable-http",
+                        "url": "https://example.com/mcp",
+                        "headers": [{"key": "Authorization", "value": "Bearer ${MCP_CONNECT_TEST_SECRET}"}]
+                    }
+                }
+            }
+        }"#).unwrap();
+        std::env::set_var(SECRET_VAR, SECRET);
+
+        let mut manager = ConfigManager::with_path(&path).unwrap();
+        let config = manager.load().unwrap();
+        manager.save(&config).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        let resolved = manager.load_resolved().unwrap();
+        fs::remove_file(&path).unwrap();
+
+        assert!(saved.contains("${MCP_CONNECT_TEST_SECRET}"));
+        assert!(!saved.contains(SECRET));
+        assert_eq!(
+            resolved.servers["github"].remote.headers.as_ref().unwrap()[0].value,
+            format!("Bearer {SECRET}")
+        );
     }
 
     #[test]
