@@ -1,9 +1,12 @@
 //! Client and HTTP transport behavior against a streamable HTTP remote.
 
-use crate::mock_remote::{mock_config, mock_remote, Shared};
+use crate::mock_remote::{mock_config, mock_remote, Shared, SLOW_TOOL};
+use mcp_client::transport::TransportConfig;
 use mcp_client::McpRemoteClient;
 use mcp_types::McpClient;
 use serde_json::Value;
+
+const DEFAULT_RETRIES: u32 = 3;
 
 async fn ready_client() -> (McpRemoteClient, Shared) {
     let (url, state) = mock_remote().await;
@@ -20,6 +23,26 @@ async fn call_tool(client: &mut McpRemoteClient, name: &str, text: &str) -> Valu
     });
     let response = client.send_request(&request.to_string()).await.unwrap();
     serde_json::from_str(&response).unwrap()
+}
+
+// A resent tool call repeats its side effect (a second issue, a second payment)
+#[tokio::test]
+async fn test_timed_out_tool_call_sent_once() {
+    let (url, state) = mock_remote().await;
+    let config = TransportConfig {
+        retry_attempts: DEFAULT_RETRIES,
+        timeout: SLOW_TOOL / 5,
+        ..mock_config(url)
+    };
+    let mut client = McpRemoteClient::new_with_config(config, vec![]);
+    client.connect().await.unwrap();
+    client.initialize().await.unwrap();
+
+    let request = r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"slow","arguments":{}}}"#;
+    assert!(client.send_request(request).await.is_err());
+
+    let calls = state.lock().await.methods().iter().filter(|m| *m == "tools/call").count();
+    assert_eq!(calls, 1);
 }
 
 #[tokio::test]

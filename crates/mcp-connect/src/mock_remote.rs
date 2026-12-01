@@ -13,6 +13,9 @@ const ACCEPTED: &str = "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n";
 const NOT_ALLOWED: &str = "HTTP/1.1 405 Method Not Allowed\r\ncontent-length: 0\r\n\r\n";
 const OK_EMPTY: &str = "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
 
+/// How long the `slow` tool takes; longer than any test client timeout.
+pub const SLOW_TOOL: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// One HTTP request as the remote saw it.
 pub struct Hit {
     pub http_method: String,
@@ -134,9 +137,16 @@ async fn serve_conn(stream: tokio::net::TcpStream, state: Shared) {
         stream.read_exact(&mut body).await.unwrap();
         let msg: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
 
+        // Recorded on arrival, so a request the client gave up on still counts
+        state.lock().await.hits.push(Hit { http_method: http_method.clone(), headers: headers.clone(), body: msg.clone() });
+        if msg["params"]["name"] == "slow" {
+            tokio::time::sleep(SLOW_TOOL).await;
+        }
+
         let out = reply(&state, &http_method, &headers, &msg).await;
-        state.lock().await.hits.push(Hit { http_method, headers, body: msg });
-        stream.get_mut().write_all(out.as_bytes()).await.unwrap();
+        if stream.get_mut().write_all(out.as_bytes()).await.is_err() {
+            return;
+        }
     }
 }
 
