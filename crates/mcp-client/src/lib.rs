@@ -4,6 +4,8 @@ pub mod error;
 pub mod auth;
 pub mod oauth_discovery;
 pub mod remote;
+pub mod remote_options;
+pub mod streamable;
 mod templates;
 #[cfg(feature = "test-support")]
 pub mod test_support;
