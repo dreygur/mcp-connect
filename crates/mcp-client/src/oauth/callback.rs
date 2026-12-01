@@ -29,8 +29,10 @@ async fn answer(writer: &mut (impl AsyncWriteExt + Unpin), page: &str) {
 }
 
 /// Waits for the browser at `path` and returns `(code, state)`.
-/// Requests for other paths (a favicon, say) are answered and skipped.
-pub async fn wait(listener: &TcpListener, path: &str) -> Result<(String, String), CallbackError> {
+/// Requests for other paths (a favicon, say) and callbacks without our
+/// `state` are answered and skipped: any local page can call this port, and
+/// only the authorization server knows the state.
+pub async fn wait(listener: &TcpListener, path: &str, state: &str) -> Result<(String, String), CallbackError> {
     loop {
         let (mut socket, _) = listener.accept().await?;
         let (reader, mut writer) = socket.split();
@@ -39,12 +41,12 @@ pub async fn wait(listener: &TcpListener, path: &str) -> Result<(String, String)
 
         let target = line.split_whitespace().nth(1).unwrap_or_default();
         let Ok(url) = Url::parse(&format!("http://localhost{target}")) else { continue };
-        if url.path() != path {
+        let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        if url.path() != path || params.get("state").map(String::as_str) != Some(state) {
             answer(&mut writer, "").await;
             continue;
         }
 
-        let params: HashMap<String, String> = url.query_pairs().into_owned().collect();
         if let Some(error) = params.get("error") {
             let description = params.get("error_description").map_or("unknown error", String::as_str);
             answer(&mut writer, &templates::error_page(error, description)).await;

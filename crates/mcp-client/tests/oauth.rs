@@ -124,6 +124,34 @@ async fn test_sign_in_failure_is_unauthorized() {
     assert!(matches!(result, Err(SendError::Unauthorized(_))));
 }
 
+// A hostile remote's metadata must not make us launch file: or custom schemes
+#[test]
+fn test_unsafe_browser_url_refused() {
+    use mcp_client::oauth::session::check_browser_url;
+    assert!(check_browser_url("https://auth.example/authorize?x=1").is_ok());
+    assert!(check_browser_url("http://localhost:9000/authorize").is_ok());
+    assert!(check_browser_url("http://auth.example/authorize").is_err());
+    assert!(check_browser_url("file:///etc/passwd").is_err());
+    assert!(check_browser_url("vscode://x/y").is_err());
+}
+
+// Only the callback carrying our state may end the wait, and its text is escaped
+#[tokio::test]
+async fn test_callback_checks_state() {
+    use mcp_client::oauth::callback;
+    let port = free_port();
+    let listener = callback::bind(port).await.unwrap();
+    let waiting = tokio::spawn(async move { callback::wait(&listener, "/callback", "s1").await });
+
+    let forged = format!("http://127.0.0.1:{port}/callback?error=%3Cscript%3E&state=other");
+    let page = reqwest::get(forged).await.unwrap().text().await.unwrap();
+    assert!(!page.contains("<script>"));
+    assert!(!waiting.is_finished());
+
+    reqwest::get(format!("http://127.0.0.1:{port}/callback?code=c1&state=s1")).await.unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap(), ("c1".to_string(), "s1".to_string()));
+}
+
 #[test]
 fn test_protocol_params_refused() {
     let options = OAuthOptions { authorize_params: vec![("client_id".to_string(), "x".to_string())], ..Default::default() };

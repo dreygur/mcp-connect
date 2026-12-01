@@ -71,6 +71,18 @@ pub fn check_authorize_params(params: &[(String, String)]) -> Result<(), String>
     }
 }
 
+/// Allows https, or http on this machine. The URL comes from the remote's
+/// metadata, and the OS would launch whatever handler its scheme names.
+pub fn check_browser_url(url: &str) -> Result<(), String> {
+    let parsed = Url::parse(url).map_err(|e| format!("bad sign in URL: {e}"))?;
+    let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if local => Ok(()),
+        _ => Err(format!("refusing sign in URL {url}: only https, or http on localhost")),
+    }
+}
+
 /// Opens the sign in page. Swapped out in tests.
 pub trait BrowserOpener: Send + Sync {
     fn open(&self, url: &str);
@@ -81,6 +93,10 @@ pub struct SystemBrowser;
 
 impl BrowserOpener for SystemBrowser {
     fn open(&self, url: &str) {
+        if let Err(e) = check_browser_url(url) {
+            warn!("{e}");
+            return;
+        }
         eprintln!("mcp-connect: sign in at {url}");
         if let Err(e) = open::that(url) {
             warn!("could not open a browser: {e}");
@@ -109,6 +125,11 @@ fn with_authorize_params(url: &str, params: &[(String, String)]) -> Result<Strin
         url.query_pairs_mut().append_pair(key, value);
     }
     Ok(url.into())
+}
+
+fn query_param(url: &str, name: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned())
 }
 
 fn port_of(redirect_uri: &str) -> Option<u16> {
@@ -224,6 +245,8 @@ impl OAuthSession {
         let mut manager = self.new_manager().await?;
         if self.options.auth_url.is_none() {
             let resolution = manager.resolve_metadata().await.map_err(auth_error)?;
+            // The code and refresh token go to this endpoint
+            check_browser_url(&resolution.metadata.token_endpoint)?;
             manager.set_metadata(resolution.metadata);
         }
 
@@ -245,9 +268,11 @@ impl OAuthSession {
 
         let session = AuthorizationSession::new(manager, request).await.map_err(|(_, e)| auth_error(e))?;
         let url = with_authorize_params(session.get_authorization_url(), &self.options.authorize_params)?;
+        check_browser_url(&url)?;
+        let state = query_param(&url, "state").ok_or("sign in URL has no state")?;
         self.browser.open(&url);
 
-        let callback = callback::wait(&listener, &self.options.callback_path);
+        let callback = callback::wait(&listener, &self.options.callback_path, &state);
         let (code, state) = tokio::time::timeout(self.options.sign_in_timeout, callback)
             .await
             .map_err(|_| "sign in timed out".to_string())?
