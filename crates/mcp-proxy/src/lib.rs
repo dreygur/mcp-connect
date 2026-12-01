@@ -11,6 +11,6 @@ pub mod relay_error;
 
 pub use proxy::McpProxy;
 pub use stdio_proxy::StdioMcpProxy;
-pub use strategy::{ProxyStrategy, ForwardingStrategy, LoadBalancingStrategy};
+pub use strategy::ProxyStrategy;
 pub use error::ProxyError;
 pub use auth_proxy::{AuthenticatedProxy, AuthProxyConfig};

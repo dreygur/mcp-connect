@@ -10,6 +10,10 @@ members = [
 ]
 resolver = "2"
 
+[workspace.package]
+# std::fs::File::lock (token store) is stable since 1.89
+rust-version = "1.89"
+
 [workspace.dependencies]
 tokio = { version = "1.0", features = ["rt-multi-thread", "io-std", "io-util", "net", "sync", "time", "macros", "process", "signal"] }
 serde = { version = "1.0", features = ["derive"] }
