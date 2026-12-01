@@ -11,14 +11,12 @@ tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-anyhow = { workspace = true }
 reqwest = { workspace = true }
 futures = { workspace = true }
 rmcp = { workspace = true }
 async-trait = { workspace = true }
 tracing = { workspace = true }
 base64 = "0.23"
-oauth2 = { workspace = true }
 url = { workspace = true }
 open = "5.0"
 dirs = "7.0"

@@ -9,16 +9,12 @@ authors = ["Rakibul Yeasin <ryeasin03@gmail.com>"]
 mcp-types = { path = "../mcp-types" }
 mcp-client = { path = "../mcp-client" }
 tokio = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-anyhow = { workspace = true }
-futures = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 async-trait = { workspace = true }
 rmcp = { workspace = true }
-oauth2 = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]

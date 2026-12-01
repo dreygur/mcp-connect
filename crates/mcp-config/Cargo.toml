@@ -7,7 +7,6 @@ authors = ["Rakibul Yeasin <ryeasin03@gmail.com>"]
 
 [dependencies]
 mcp-types = { path = "../mcp-types" }
-serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
