@@ -48,6 +48,82 @@ struct State {
     stream: Option<mpsc::UnboundedSender<Option<String>>>,
     next_event: u32,
     hop_to: Option<String>,
+    oauth: Option<OAuthState>,
+}
+
+/// An authorization server living next to the MCP endpoint.
+#[derive(Default)]
+struct OAuthState {
+    access: HashSet<String>,
+    refresh: HashSet<String>,
+    issued: u32,
+    /// `grant_type` of every token request, in order.
+    grants: Vec<String>,
+}
+
+impl OAuthState {
+    fn issue(&mut self) -> Value {
+        self.issued += 1;
+        let access = format!("a{}", self.issued);
+        let refresh = format!("r{}", self.issued);
+        self.access.insert(access.clone());
+        self.refresh.insert(refresh.clone());
+        json!({"access_token": access, "token_type": "Bearer", "expires_in": 3600, "refresh_token": refresh})
+    }
+}
+
+fn form(body: &str) -> HashMap<String, String> {
+    url::form_urlencoded::parse(body.as_bytes()).into_owned().collect()
+}
+
+fn json_response(status: &str, body: &Value) -> String {
+    response(status, &[("content-type", "application/json".to_string())], &body.to_string())
+}
+
+/// Discovery, registration and token answers; `None` when `request` is for the MCP endpoint.
+fn answer_oauth(state: &mut State, base: &str, request: &Recorded) -> Option<String> {
+    let oauth = state.oauth.as_mut()?;
+    let path = request.path.split('?').next().unwrap_or_default();
+    if path.starts_with("/.well-known/oauth-protected-resource") {
+        let body = json!({"resource": format!("{base}{PATH}"), "authorization_servers": [base]});
+        return Some(json_response("200 OK", &body));
+    }
+    if path.starts_with("/.well-known/oauth-authorization-server") || path.starts_with("/.well-known/openid-configuration") {
+        let body = json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "registration_endpoint": format!("{base}/register"),
+            "response_types_supported": ["code"],
+            "code_challenge_methods_supported": ["S256"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_methods_supported": ["none", "client_secret_post"]
+        });
+        return Some(json_response("200 OK", &body));
+    }
+    if path == "/register" {
+        let mut client: Value = serde_json::from_str(&request.body).unwrap_or(json!({}));
+        client["client_id"] = json!("registered-client");
+        return Some(json_response("201 Created", &client));
+    }
+    if path == "/token" {
+        let params = form(&request.body);
+        let grant = params.get("grant_type").cloned().unwrap_or_default();
+        oauth.grants.push(grant.clone());
+        let stale = grant == "refresh_token"
+            && !params.get("refresh_token").is_some_and(|r| oauth.refresh.remove(r));
+        if stale {
+            return Some(json_response("400 Bad Request", &json!({"error": "invalid_grant"})));
+        }
+        return Some(json_response("200 OK", &oauth.issue()));
+    }
+
+    let bearer = request.headers.get("authorization").and_then(|v| v.strip_prefix("Bearer "));
+    if bearer.is_some_and(|token| oauth.access.contains(token)) {
+        return None;
+    }
+    let challenge = format!(r#"Bearer resource_metadata="{base}/.well-known/oauth-protected-resource""#);
+    Some(response("401 Unauthorized", &[("www-authenticate", challenge)], ""))
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -172,10 +248,18 @@ fn sse_body(messages: &[String]) -> String {
     out
 }
 
-async fn serve_conn(stream: TcpStream, state: Shared) {
+async fn serve_conn(stream: TcpStream, state: Shared, base: String) {
     let mut reader = BufReader::new(stream);
     while let Some(request) = read_request(&mut reader).await {
         state.lock().unwrap().requests.push(request.clone());
+
+        let oauth = answer_oauth(&mut state.lock().unwrap(), &base, &request);
+        if let Some(text) = oauth {
+            if reader.get_mut().write_all(text.as_bytes()).await.is_err() {
+                return;
+            }
+            continue;
+        }
 
         let out = match request.method.as_str() {
             "GET" if state.lock().unwrap().no_get_stream => (response("405 Method Not Allowed", &[], ""), false),
@@ -205,9 +289,10 @@ impl HttpMock {
         let addr = listener.local_addr().expect("mock address");
         let state: Shared = Default::default();
         let accept_state = Arc::clone(&state);
+        let base = format!("http://{addr}");
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve_conn(stream, Arc::clone(&accept_state)));
+                tokio::spawn(serve_conn(stream, Arc::clone(&accept_state), base.clone()));
             }
         });
         HttpMock { addr, state }
@@ -283,5 +368,48 @@ impl HttpMock {
     /// Forgets every session, so the next request gets 404.
     pub fn expire_sessions(&self) {
         self.state.lock().unwrap().sessions.clear();
+    }
+
+    /// Requires a bearer token, served by an authorization server on this mock.
+    pub fn require_oauth(&self) {
+        self.state.lock().unwrap().oauth = Some(OAuthState::default());
+    }
+
+    /// Revokes every access token, so the next request gets 401.
+    pub fn expire_tokens(&self) {
+        if let Some(oauth) = self.state.lock().unwrap().oauth.as_mut() {
+            oauth.access.clear();
+        }
+    }
+
+    /// `grant_type` of every token request so far.
+    pub fn token_grants(&self) -> Vec<String> {
+        self.state.lock().unwrap().oauth.as_ref().map(|o| o.grants.clone()).unwrap_or_default()
+    }
+}
+
+/// Completes sign in the way a user would: follows the authorize URL's redirect.
+#[derive(Default)]
+pub struct MockBrowser {
+    opened: Mutex<Vec<String>>,
+}
+
+impl MockBrowser {
+    /// Every authorize URL opened so far.
+    pub fn opened(&self) -> Vec<String> {
+        self.opened.lock().unwrap().clone()
+    }
+}
+
+impl crate::oauth::BrowserOpener for MockBrowser {
+    fn open(&self, url: &str) {
+        self.opened.lock().unwrap().push(url.to_string());
+        let parsed = url::Url::parse(url).expect("authorize URL");
+        let query: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+        let callback = format!("{}?code=code1&state={}", query["redirect_uri"], query["state"]);
+        tokio::spawn(async move {
+            tokio::time::sleep(POLL).await;
+            let _ = reqwest::get(callback).await;
+        });
     }
 }

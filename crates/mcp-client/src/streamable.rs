@@ -3,6 +3,7 @@
 //! Every message is its own POST. Whatever the remote streams back, replies,
 //! progress, requests to the client, all of it becomes a `RemoteEvent`.
 
+use crate::oauth::OAuthSession;
 use crate::remote::{Opened, Opener, RemoteEvent, RemoteTransport, SendError};
 use crate::remote_options::RemoteOptions;
 use async_trait::async_trait;
@@ -89,9 +90,36 @@ pub struct StreamableHttp {
     events: mpsc::Sender<RemoteEvent>,
     stream_started: AtomicBool,
     closed: AtomicBool,
+    oauth: Option<Arc<OAuthSession>>,
 }
 
 impl StreamableHttp {
+    /// Adds the current OAuth token, when this remote uses OAuth and has one.
+    async fn authorize(&self, request: RequestBuilder) -> RequestBuilder {
+        let Some(oauth) = &self.oauth else { return request };
+        match oauth.token().await {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+    }
+
+    /// The 401 rule: refresh once and retry; if that fails, sign in and retry.
+    async fn post(&self, text: &str, sink: &mpsc::Sender<RemoteEvent>) -> Result<(), SendError> {
+        let first = self.post_unauthorized(text, sink).await;
+        let (Err(SendError::Unauthorized(_)), Some(oauth)) = (&first, &self.oauth) else {
+            return first;
+        };
+
+        if oauth.refresh().await {
+            match self.post_unauthorized(text, sink).await {
+                Err(SendError::Unauthorized(_)) => {}
+                other => return other,
+            }
+        }
+        oauth.sign_in().await.map_err(SendError::Unauthorized)?;
+        self.post_unauthorized(text, sink).await
+    }
+
     fn with_headers(&self, mut request: RequestBuilder) -> RequestBuilder {
         for (name, value) in &self.options.headers {
             request = request.header(name, value);
@@ -117,6 +145,7 @@ impl StreamableHttp {
                 .header(CONTENT_TYPE, JSON)
                 .header(ACCEPT, POST_ACCEPT)
                 .body(text.to_string());
+            let request = self.authorize(request).await;
             match request.send().await {
                 Ok(response) => return Ok(response),
                 Err(e) if e.is_connect() => last_error = e.to_string(),
@@ -142,7 +171,7 @@ impl StreamableHttp {
     }
 
     /// POSTs one message and hands every message that comes back to `sink`.
-    async fn post(&self, text: &str, sink: &mpsc::Sender<RemoteEvent>) -> Result<(), SendError> {
+    async fn post_unauthorized(&self, text: &str, sink: &mpsc::Sender<RemoteEvent>) -> Result<(), SendError> {
         let response = self.check_status(self.post_once(text).await?).await?;
         if let Some(session) = response.headers().get(SESSION_HEADER).and_then(|v| v.to_str().ok()) {
             *self.session.lock().unwrap() = Some(session.to_string());
@@ -178,7 +207,8 @@ impl StreamableHttp {
     }
 
     async fn open_stream(&self) -> Option<Response> {
-        let mut request = self.with_headers(self.client.get(&self.options.url)).header(ACCEPT, EVENT_STREAM);
+        let request = self.with_headers(self.client.get(&self.options.url)).header(ACCEPT, EVENT_STREAM);
+        let mut request = self.authorize(request).await;
         if let Some(last) = self.last_event_id.lock().unwrap().clone() {
             request = request.header(LAST_EVENT_HEADER, last);
         }
@@ -245,11 +275,13 @@ impl RemoteTransport for Handle {
 /// Opens remotes over streamable HTTP.
 pub struct HttpOpener {
     options: RemoteOptions,
+    oauth: Option<Arc<OAuthSession>>,
 }
 
 impl HttpOpener {
-    pub fn new(options: RemoteOptions) -> Self {
-        Self { options }
+    /// `oauth` is `None` when the remote takes static headers or no auth.
+    pub fn new(options: RemoteOptions, oauth: Option<Arc<OAuthSession>>) -> Self {
+        Self { options, oauth }
     }
 }
 
@@ -266,6 +298,7 @@ impl Opener for HttpOpener {
             events: events_tx.clone(),
             stream_started: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            oauth: self.oauth.clone(),
         });
 
         // The initialize reply is returned, not queued; anything before it is an event

@@ -3,8 +3,8 @@
 use anyhow::{bail, Context, Result};
 use mcp_client::remote::{Opener, RemoteEvent};
 use mcp_client::remote_options::RemoteOptions;
+use mcp_client::oauth::OAuthSession;
 use mcp_client::streamable::HttpOpener;
-use mcp_client::{OAuthDiscovery, OAuthRequirement};
 use mcp_proxy::log_layer::LogSink;
 use mcp_proxy::relay::{self, ExitReason, RelayOptions};
 use serde_json::Value;
@@ -19,18 +19,26 @@ const TEST_LIST_TOOLS: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"
 const TEST_LIST_ID: u64 = 2;
 
 /// Relays stdio to the remote until the IDE leaves or the remote is lost.
-pub async fn run_proxy(options: RemoteOptions, log: LogSink) -> Result<ExitReason> {
+/// A browser sign in still running then gets to finish, so its token is saved.
+pub async fn run_proxy(
+    options: RemoteOptions,
+    oauth: Option<Arc<OAuthSession>>,
+    log: LogSink,
+) -> Result<ExitReason> {
     let opts = RelayOptions { url: options.url.clone(), timeout: options.timeout, log };
-    let opener = Arc::new(HttpOpener::new(options));
+    let opener = Arc::new(HttpOpener::new(options, oauth.clone()));
     let reason = relay::run(tokio::io::stdin(), tokio::io::stdout(), opener, opts).await?;
+    if let Some(oauth) = oauth {
+        oauth.pending_sign_in().await;
+    }
     Ok(reason)
 }
 
 /// Opens the remote, lists its tools and prints what came back.
-pub async fn test_connection(options: RemoteOptions) -> Result<()> {
+pub async fn test_connection(options: RemoteOptions, oauth: Option<Arc<OAuthSession>>) -> Result<()> {
     let limit = options.timeout.unwrap_or(TEST_TIMEOUT);
     let url = options.url.clone();
-    let mut opened = HttpOpener::new(options)
+    let mut opened = HttpOpener::new(options, oauth)
         .open(TEST_INITIALIZE)
         .await
         .with_context(|| format!("cannot open {url}"))?;
@@ -65,56 +73,20 @@ pub async fn test_connection(options: RemoteOptions) -> Result<()> {
     Ok(())
 }
 
-pub async fn run_auth(
-    endpoint: String,
-    oauth_client_id: Option<String>,
-    oauth_client_secret: Option<String>,
-    oauth_redirect_port: u16,
-    clear: bool,
-) -> Result<()> {
+/// Signs in from a terminal, for clients that time out during a first sign in.
+pub async fn run_auth(url: &str, oauth: Arc<OAuthSession>, clear: bool) -> Result<()> {
     if clear {
-        OAuthDiscovery::clear_cached_token(&endpoint)?;
-        println!("Cleared cached token for {}", endpoint);
+        oauth.clear()?;
+        println!("Cleared saved sign in for {url}");
+        return Ok(());
+    }
+    if oauth.token().await.is_some() {
+        println!("Already signed in to {url}; use --clear to sign in again");
         return Ok(());
     }
 
-    if let Some((token, _, _, _)) = OAuthDiscovery::load_cached_token(&endpoint) {
-        println!("Found cached token: {}...", &token[..token.len().min(20)]);
-        println!("To re-authenticate: mcp-connect auth --endpoint {} --clear", endpoint);
-        return Ok(());
-    }
-
-    let discovery = OAuthDiscovery::with_credentials(oauth_client_id.clone(), oauth_client_secret.clone(), Some(oauth_redirect_port))?;
-
-    match discovery.check_oauth_required(&endpoint).await {
-        Ok(OAuthRequirement::NotRequired) => {
-            println!("OAuth not required for this endpoint");
-        }
-        Ok(OAuthRequirement::Required(metadata)) => {
-            println!("OAuth required, starting authentication...\n");
-            let token = discovery.authenticate(&metadata, None).await
-                .map_err(|e| anyhow::anyhow!("OAuth failed: {}", e))?;
-
-            // Use the actual client_id from token (from dynamic registration) or fallback
-            let client_id = token.client_id.as_deref()
-                .or(oauth_client_id.as_deref())
-                .unwrap_or("dynamic");
-            let client_secret = token.client_secret.as_deref()
-                .or(oauth_client_secret.as_deref());
-            OAuthDiscovery::save_token_to_cache(
-                &endpoint, &token.access_token, token.refresh_token.as_deref(),
-                token.expires_at, client_id, client_secret,
-            )?;
-
-            println!("\n✓ Authentication successful!");
-            println!("Use: claude mcp add myserver -- mcp-connect proxy --endpoint {}", endpoint);
-        }
-        Ok(OAuthRequirement::RequiredButNoMetadata(reason)) => {
-            return Err(anyhow::anyhow!("OAuth required but discovery failed: {}", reason));
-        }
-        Err(e) => {
-            return Err(anyhow::anyhow!("Failed to check OAuth: {}", e));
-        }
-    }
+    oauth.sign_in().await.map_err(anyhow::Error::msg)?;
+    println!("Signed in to {url}");
+    println!("Use: claude mcp add myserver -- npx @dreygur/mcp {url}");
     Ok(())
 }
