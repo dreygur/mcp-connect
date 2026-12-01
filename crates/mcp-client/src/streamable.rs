@@ -5,7 +5,7 @@
 
 use crate::oauth::OAuthSession;
 use crate::remote::{Opened, Opener, RemoteEvent, RemoteTransport, SendError};
-use crate::remote_options::RemoteOptions;
+use crate::remote_options::{RemoteOptions, TransportOrder};
 use async_trait::async_trait;
 use futures::StreamExt;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
@@ -31,13 +31,34 @@ const SEND_ATTEMPTS: usize = 3;
 const STREAM_RETRY: Duration = Duration::from_secs(1);
 const EVENT_BUFFER: usize = 256;
 const INITIALIZED: &str = "notifications/initialized";
+const NO_INIT_REPLY: &str = "no reply to initialize";
 
-fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+/// Adds the current OAuth token, when the remote uses OAuth and has one.
+pub(crate) async fn with_token(request: RequestBuilder, oauth: Option<&Arc<OAuthSession>>) -> RequestBuilder {
+    let Some(oauth) = oauth else { return request };
+    match oauth.token().await {
+        Some(token) => request.bearer_auth(token),
+        None => request,
+    }
+}
+
+/// Static headers and the user agent, for both transports.
+pub(crate) fn with_static_headers(mut request: RequestBuilder, options: &RemoteOptions) -> RequestBuilder {
+    for (name, value) in &options.headers {
+        request = request.header(name, value);
+    }
+    if let Some(agent) = &options.user_agent {
+        request = request.header(USER_AGENT, agent);
+    }
+    request
+}
+
+pub(crate) fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
     a.scheme() == b.scheme() && a.host_str() == b.host_str() && a.port_or_known_default() == b.port_or_known_default()
 }
 
 /// Redirects that change origin are refused, so headers never reach another host.
-fn http_client() -> Result<Client, SendError> {
+pub(crate) fn http_client() -> Result<Client, SendError> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         let first = attempt.previous().first().cloned();
         match first {
@@ -53,13 +74,13 @@ fn http_client() -> Result<Client, SendError> {
         .map_err(|e| SendError::Other(format!("HTTP client: {e}")))
 }
 
-fn request_id(text: &str) -> Option<Value> {
+pub(crate) fn request_id(text: &str) -> Option<Value> {
     let message: Value = serde_json::from_str(text).ok()?;
     message.get("method")?;
     message.get("id").cloned()
 }
 
-fn is_reply_to(text: &str, id: &Value) -> bool {
+pub(crate) fn is_reply_to(text: &str, id: &Value) -> bool {
     serde_json::from_str::<Value>(text)
         .map(|m| m.get("method").is_none() && m.get("id") == Some(id))
         .unwrap_or(false)
@@ -71,7 +92,7 @@ fn is_initialized(text: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn content_type(response: &Response) -> String {
+pub(crate) fn content_type(response: &Response) -> String {
     response
         .headers()
         .get(CONTENT_TYPE)
@@ -94,13 +115,8 @@ pub struct StreamableHttp {
 }
 
 impl StreamableHttp {
-    /// Adds the current OAuth token, when this remote uses OAuth and has one.
     async fn authorize(&self, request: RequestBuilder) -> RequestBuilder {
-        let Some(oauth) = &self.oauth else { return request };
-        match oauth.token().await {
-            Some(token) => request.bearer_auth(token),
-            None => request,
-        }
+        with_token(request, self.oauth.as_ref()).await
     }
 
     /// The 401 rule: refresh once and retry; if that fails, sign in and retry.
@@ -120,13 +136,8 @@ impl StreamableHttp {
         self.post_unauthorized(text, sink).await
     }
 
-    fn with_headers(&self, mut request: RequestBuilder) -> RequestBuilder {
-        for (name, value) in &self.options.headers {
-            request = request.header(name, value);
-        }
-        if let Some(agent) = &self.options.user_agent {
-            request = request.header(USER_AGENT, agent);
-        }
+    fn with_headers(&self, request: RequestBuilder) -> RequestBuilder {
+        let mut request = with_static_headers(request, &self.options);
         if let Some(session) = self.session.lock().unwrap().clone() {
             request = request.header(SESSION_HEADER, session);
         }
@@ -285,38 +296,77 @@ impl HttpOpener {
     }
 }
 
+async fn open_streamable(
+    options: &RemoteOptions,
+    oauth: Option<Arc<OAuthSession>>,
+    initialize: &str,
+) -> Result<Opened, SendError> {
+    let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
+    let transport = Arc::new(StreamableHttp {
+        client: http_client()?,
+        options: options.clone(),
+        session: Mutex::new(None),
+        version: Mutex::new(None),
+        last_event_id: Mutex::new(None),
+        events: events_tx.clone(),
+        stream_started: AtomicBool::new(false),
+        closed: AtomicBool::new(false),
+        oauth,
+    });
+
+    // The initialize reply is returned, not queued; anything before it is an event
+    let (init_tx, mut init_rx) = mpsc::channel(EVENT_BUFFER);
+    transport.post(initialize, &init_tx).await?;
+    drop(init_tx);
+
+    let id = request_id(initialize).unwrap_or(Value::Null);
+    let mut reply = None;
+    while let Some(RemoteEvent::Message(text)) = init_rx.recv().await {
+        if reply.is_none() && is_reply_to(&text, &id) {
+            reply = Some(text);
+        } else {
+            let _ = events_tx.send(RemoteEvent::Message(text)).await;
+        }
+    }
+    let reply = reply.ok_or_else(|| SendError::Other(NO_INIT_REPLY.to_string()))?;
+
+    Ok(Opened { transport: Arc::new(Handle(transport)), events, reply })
+}
+
+/// The spec's backwards compatibility rule: a 4xx other than 401 and 403
+/// (typically 404 or 405), or a body that is neither JSON nor SSE, means the
+/// remote may speak the legacy transport. Throttling and auth errors do not.
+fn may_be_other_transport(error: &SendError) -> bool {
+    match error {
+        SendError::Status(code, _) => (400..500).contains(code) && ![403, 429].contains(code),
+        SendError::Other(reason) => reason == NO_INIT_REPLY || reason == crate::legacy_sse::NOT_EVENT_STREAM,
+        _ => false,
+    }
+}
+
 #[async_trait]
 impl Opener for HttpOpener {
     async fn open(&self, initialize: &str) -> Result<Opened, SendError> {
-        let (events_tx, events) = mpsc::channel(EVENT_BUFFER);
-        let transport = Arc::new(StreamableHttp {
-            client: http_client()?,
-            options: self.options.clone(),
-            session: Mutex::new(None),
-            version: Mutex::new(None),
-            last_event_id: Mutex::new(None),
-            events: events_tx.clone(),
-            stream_started: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
-            oauth: self.oauth.clone(),
-        });
+        let streamable = || open_streamable(&self.options, self.oauth.clone(), initialize);
+        let legacy = || crate::legacy_sse::open_legacy(&self.options, self.oauth.clone(), initialize);
 
-        // The initialize reply is returned, not queued; anything before it is an event
-        let (init_tx, mut init_rx) = mpsc::channel(EVENT_BUFFER);
-        transport.post(initialize, &init_tx).await?;
-        drop(init_tx);
-
-        let id = request_id(initialize).unwrap_or(Value::Null);
-        let mut reply = None;
-        while let Some(RemoteEvent::Message(text)) = init_rx.recv().await {
-            if reply.is_none() && is_reply_to(&text, &id) {
-                reply = Some(text);
-            } else {
-                let _ = events_tx.send(RemoteEvent::Message(text)).await;
-            }
+        match self.options.transport {
+            TransportOrder::HttpOnly => streamable().await,
+            TransportOrder::SseOnly => legacy().await,
+            TransportOrder::HttpFirst => match streamable().await {
+                Err(e) if may_be_other_transport(&e) => {
+                    debug!("streamable HTTP refused ({e}); trying legacy SSE");
+                    legacy().await
+                }
+                other => other,
+            },
+            TransportOrder::SseFirst => match legacy().await {
+                Err(e) if may_be_other_transport(&e) => {
+                    debug!("legacy SSE refused ({e}); trying streamable HTTP");
+                    streamable().await
+                }
+                other => other,
+            },
         }
-        let reply = reply.ok_or_else(|| SendError::Other("no reply to initialize".to_string()))?;
-
-        Ok(Opened { transport: Arc::new(Handle(transport)), events, reply })
     }
 }

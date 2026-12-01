@@ -3,6 +3,7 @@ pub mod transport;
 pub mod error;
 pub mod auth;
 pub mod oauth_discovery;
+mod legacy_sse;
 pub mod oauth;
 pub mod remote;
 pub mod remote_options;
