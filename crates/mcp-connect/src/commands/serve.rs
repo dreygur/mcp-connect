@@ -30,7 +30,7 @@ pub async fn serve(debug: bool) -> Result<()> {
         );
     }
 
-    let config = manager.load()?;
+    let config = manager.load_resolved()?;
 
     if config.servers.is_empty() {
         warn!("No servers configured in .mcp-connect.json");
