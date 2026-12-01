@@ -51,6 +51,8 @@ struct State {
     oauth: Option<OAuthState>,
     legacy: Option<Legacy>,
     init_status: Option<u16>,
+    /// Body sent with `init_status`.
+    init_page: Option<String>,
     init_html: bool,
 }
 
@@ -259,7 +261,9 @@ fn answer_post(state: &Shared, request: &Recorded) -> Option<(String, bool)> {
     let rpc = message["method"].as_str().unwrap_or_default().to_string();
     if rpc == "initialize" {
         if let Some(code) = state.init_status {
-            return Some((status_only(code), false));
+            let page = state.init_page.clone().unwrap_or_default();
+            let headers = [("content-type", "text/html".to_string())];
+            return Some((response(&format!("{code} Mock"), &headers, &page), false));
         }
         if state.init_html {
             let headers = [("content-type", "text/html".to_string())];
@@ -450,6 +454,13 @@ impl HttpMock {
     /// The streamable initialize gets this status.
     pub fn initialize_status(&self, code: u16) {
         self.state.lock().unwrap().init_status = Some(code);
+    }
+
+    /// The streamable initialize gets `code` with `page` as its body.
+    pub fn initialize_error_page(&self, code: u16, page: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.init_status = Some(code);
+        state.init_page = Some(page.to_string());
     }
 
     /// The streamable initialize gets an HTML page.

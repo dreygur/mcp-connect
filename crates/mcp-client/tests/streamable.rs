@@ -116,6 +116,23 @@ async fn test_failures() {
     assert!(matches!(open(refused).await, Err(SendError::NeverSent(_))));
 }
 
+// A web page behind a wrong URL must not end up whole in the IDE's error
+#[tokio::test]
+async fn test_error_body_is_short() {
+    let mock = HttpMock::start().await;
+    let page = format!(
+        "<!doctype html><html><head><title>Not Found</title><style>body{{margin:0}}</style></head><body>{}</body></html>",
+        "x".repeat(5000)
+    );
+    mock.initialize_error_page(404, &page);
+    let options = RemoteOptions { transport: mcp_client::remote_options::TransportOrder::HttpOnly, ..mock.options() };
+
+    let Err(SendError::Status(404, detail)) = open(options).await else { panic!("expected HTTP 404") };
+    assert!(detail.len() <= 200, "{} bytes: {detail}", detail.len());
+    assert!(!detail.contains('<') && !detail.contains('{'), "{detail}");
+    assert!(detail.starts_with("Not Found"));
+}
+
 // Headers must never follow a redirect to another host
 #[tokio::test]
 async fn test_cross_host_redirect() {

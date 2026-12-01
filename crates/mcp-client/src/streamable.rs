@@ -32,6 +32,9 @@ const STREAM_RETRY: Duration = Duration::from_secs(1);
 const EVENT_BUFFER: usize = 256;
 const INITIALIZED: &str = "notifications/initialized";
 const NO_INIT_REPLY: &str = "no reply to initialize";
+/// Bytes of a remote's error body kept in an error message.
+const MAX_ERROR_BODY: usize = 200;
+const TRUNCATED: &str = " (truncated)";
 
 /// Adds the current OAuth token, when the remote uses OAuth and has one.
 pub(crate) async fn with_token(request: RequestBuilder, oauth: Option<&Arc<OAuthSession>>) -> RequestBuilder {
@@ -51,6 +54,53 @@ pub(crate) fn with_static_headers(mut request: RequestBuilder, options: &RemoteO
         request = request.header(USER_AGENT, agent);
     }
     request
+}
+
+/// Removes every `<tag ...>...</tag>` block; their text is CSS or code, not words.
+fn drop_blocks(html: &str, tag: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let (open, close) = (format!("<{tag}"), format!("</{tag}>"));
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some(start) = lower[at..].find(&open).map(|i| at + i) {
+        out.push_str(&html[at..start]);
+        at = match lower[start..].find(&close) {
+            Some(end) => start + end + close.len(),
+            None => html.len(),
+        };
+    }
+    out.push_str(&html[at..]);
+    out
+}
+
+/// A short, tag free excerpt of an error body. A wrong URL often answers
+/// with a whole web page, which would otherwise land in the IDE's error.
+pub(crate) fn body_excerpt(body: &str) -> String {
+    let body = drop_blocks(body, "style");
+    let body = drop_blocks(&body, "script");
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in body.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.len() <= MAX_ERROR_BODY {
+        return words;
+    }
+    let mut cut = MAX_ERROR_BODY - TRUNCATED.len();
+    while !words.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}{TRUNCATED}", &words[..cut])
 }
 
 pub(crate) fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
@@ -178,7 +228,7 @@ impl StreamableHttp {
             return Err(SendError::Unauthorized("the remote requires sign in".to_string()));
         }
         let body = response.text().await.unwrap_or_default();
-        Err(SendError::Status(status.as_u16(), body))
+        Err(SendError::Status(status.as_u16(), body_excerpt(&body)))
     }
 
     /// POSTs one message and hands every message that comes back to `sink`.

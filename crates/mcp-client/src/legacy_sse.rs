@@ -9,7 +9,8 @@ use crate::oauth::OAuthSession;
 use crate::remote::{Opened, RemoteEvent, RemoteTransport, SendError};
 use crate::remote_options::RemoteOptions;
 use crate::streamable::{
-    content_type, http_client, is_reply_to, request_id, same_origin, with_static_headers, with_token,
+    body_excerpt, content_type, http_client, is_reply_to, request_id, same_origin, with_static_headers,
+    with_token,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -62,7 +63,8 @@ async fn check(response: Response) -> Result<Response, SendError> {
     if status == StatusCode::UNAUTHORIZED {
         return Err(SendError::Unauthorized("the remote requires sign in".to_string()));
     }
-    Err(SendError::Status(status.as_u16(), response.text().await.unwrap_or_default()))
+    let body = response.text().await.unwrap_or_default();
+    Err(SendError::Status(status.as_u16(), body_excerpt(&body)))
 }
 
 /// The POST URL from the `endpoint` event, refused if it leaves the origin.
