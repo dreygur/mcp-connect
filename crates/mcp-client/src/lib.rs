@@ -3,7 +3,10 @@ pub mod transport;
 pub mod error;
 pub mod auth;
 pub mod oauth_discovery;
+pub mod remote;
 mod templates;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use client::McpRemoteClient;
 pub use error::ClientError;

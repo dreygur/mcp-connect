@@ -26,3 +26,9 @@ rand = "0.10"
 open = "5.0"
 dirs = "7.0"
 md5 = "0.8"
+
+[features]
+test-support = []
+
+[dev-dependencies]
+mcp-client = { path = ".", features = ["test-support"] }
