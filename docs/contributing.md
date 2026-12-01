@@ -19,7 +19,7 @@ Thank you for your interest in contributing to MCP Connect! This guide will help
 
 ### Prerequisites
 
-- Rust 1.75 or later
+- Rust 1.89 or later
 - Cargo (latest stable)
 - OpenSSL 3.x development libraries
 
@@ -97,10 +97,9 @@ cargo clippy --workspace
 
 ```
 crates/
-├── mcp-types/      # Shared types and traits
-├── mcp-server/     # Server implementation
-├── mcp-client/     # Client implementation
-├── mcp-proxy/      # Proxy and routing
+├── mcp-types/      # Config types and shared errors
+├── mcp-client/     # Transports and OAuth
+├── mcp-proxy/      # Relay and routing
 ├── mcp-registry/   # Registry client
 ├── mcp-config/     # Configuration management
 └── mcp-connect/    # CLI application

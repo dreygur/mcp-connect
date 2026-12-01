@@ -108,17 +108,6 @@ Environment variables are substituted in:
 }
 ```
 
-## Load Balancing
-
-Use the legacy load balancing mode for distributing requests across multiple endpoints:
-
-```bash
-mcp-connect load-balance \
-  --endpoints "https://api1.example.com/mcp,https://api2.example.com/mcp" \
-  --transport http \
-  --timeout 30
-```
-
 ## Debugging
 
 ### Enable Debug Mode
@@ -213,7 +202,7 @@ Use in CI/CD pipelines:
 Run MCP Connect in Docker:
 
 ```dockerfile
-FROM rust:1.75 as builder
+FROM rust:1.89 as builder
 WORKDIR /app
 COPY . .
 RUN cargo build --release

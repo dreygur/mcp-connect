@@ -44,7 +44,7 @@ This installs to `C:\Program Files\mcp-connect` and adds it to PATH.
 cargo install --git https://github.com/dreygur/mcp-connect
 ```
 
-**Requirements:** Rust 1.75+, OpenSSL 3.x
+**Requirements:** Rust 1.89+, OpenSSL 3.x
 
 ### Cargo (from crates.io)
 
